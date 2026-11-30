@@ -274,6 +274,46 @@ describe("inbox detection", () => {
     expect(await detect(input)).toMatchObject({ outcome: "no-ask", asks: [] });
   });
 
+  it.each([
+    ["The release is staged.", "Please run the smoke check in production before I promote the release."],
+    ["The PR is ready.", "If you want the rollout today, can you review and approve the deploy?"],
+  ])("keeps a request with a tip word: %s %s", async (status, request) => {
+    const { detect, fetch, input } = setup(`${status} ${request}`);
+    fetch
+      .mockResolvedValueOnce(Response.json({ answers: [predicate("ask", 0.9)] }))
+      .mockResolvedValueOnce(extraction([doAsk(request)]));
+
+    expect((await detect(input)).asks.map(({ question }) => question)).toEqual([request]);
+  });
+
+  it("keeps labelled steps under a task intro in one item", async () => {
+    const steps = ["1. **Sign in:** Open the admin page.", "2. **Verify:** Check the release version."];
+    const { detect, fetch, input } = setup(`To finish the deployment check:\n\n${steps.join("\n")}`);
+    fetch
+      .mockResolvedValueOnce(Response.json({ answers: [predicate("ask", 0.9)] }))
+      .mockResolvedValueOnce(extraction(steps.map((step) => doAsk(step.slice(3)))));
+
+    expect((await detect(input)).asks).toHaveLength(1);
+  });
+
+  it("counts only top-level bullets for a status report", async () => {
+    const check = "Check the editor.";
+    const reply = [
+      "The deploy runs.",
+      "",
+      "- **Order:**",
+      ...["Search.", "Workers.", "Mastra.", "Web."].map((step) => `  - ${step}`),
+      "- **Flag state:** Internal.",
+      `- **Smoke check:** ${check}`,
+    ].join("\n");
+    const { detect, fetch, input } = setup(reply);
+    fetch
+      .mockResolvedValueOnce(Response.json({ answers: [predicate("ask", 0.9)] }))
+      .mockResolvedValueOnce(extraction([doAsk(check)]));
+
+    expect(await detect(input)).toMatchObject({ outcome: "no-ask", asks: [] });
+  });
+
   it("drops a new ask when extraction cannot supply context", async () => {
     const { detect, fetch, input } = setup("Can you handle this?");
     fetch
