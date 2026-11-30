@@ -282,6 +282,9 @@ function checklists(reply: string) {
   });
 }
 
+// A question that names no real thing to do, as "Can you complete this checklist?".
+const genericQuestion = /^(?:(?:can|could|will|would) you |please )?(?:complete|finish|do|follow|go through|work through)\s+(?:all\s+)?(?:of\s+)?(?:this|these|the|those|that|my|our)\s+(?:\w+\s+)?(?:checklist|list|steps?|tasks?|items?)\b/i;
+
 function parseResponsesResponse(
   body: unknown,
   openItems: DetectionOpenItem[],
@@ -350,7 +353,7 @@ function parseResponsesResponse(
           ? `${summary}\n\n${checklist}`
           : checklist;
         found.excerpt = clipStart(checklist);
-      } else if (!found.question || /checklist/i.test(found.question)) {
+      } else if (!found.question || genericQuestion.test(found.question)) {
         // A partial quote keeps the question of the model. A missing or generic question is no ask.
         continue;
       }

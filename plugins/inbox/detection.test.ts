@@ -189,6 +189,25 @@ describe("inbox detection", () => {
     expect(result.asks[0].question).not.toMatch(/checklist/i);
   });
 
+  it.each(["Can you complete these steps?", "Please finish the list.", ""])("drops the partial quote with the generic question %j", async (question) => {
+    const bullets = ["- Open the inbox.", "- Press j to move down."];
+    const { detect, fetch, input } = setup("The build is installed. Please test it:\n\n" + bullets.join("\n"));
+    fetch
+      .mockResolvedValueOnce(Response.json({ answers: [predicate("ask", 0.9)] }))
+      .mockResolvedValueOnce(extraction([{ ...ask, kind: "do", question, context: "Test the build.", options: null, excerpt: bullets[0] }]));
+    expect((await detect(input)).asks).toEqual([]);
+  });
+
+  it("keeps a specific question that names a checklist", async () => {
+    const bullets = ["- Open the portal.", "- Upload the file."];
+    const question = "Can you upload the signed inspection checklist to the safety portal?";
+    const { detect, fetch, input } = setup("The file is ready. Please do this:\n\n" + bullets.join("\n"));
+    fetch
+      .mockResolvedValueOnce(Response.json({ answers: [predicate("ask", 0.9)] }))
+      .mockResolvedValueOnce(extraction([{ ...ask, kind: "do", question, context: "Needed today.", options: null, excerpt: bullets[1] }]));
+    expect((await detect(input)).asks.map((a) => a.question)).toEqual([question]);
+  });
+
   it("makes no generic checklist item for bold-name bullets with links", async () => {
     const bullets = [
       "- **Alice Example** asks about a refund. [Open in Gmail](https://mail.example.com/a)",
