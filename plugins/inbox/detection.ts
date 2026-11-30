@@ -25,7 +25,8 @@ const askInstructions =
   "such as \"when Web is live, check …\", \"later, you can …\", or a smoke check after a deploy, is not an ask. " +
   "A status report in labelled bullets is not a checklist. A \"Try these:\" list is an ask only when the reply asks the user " +
   "to report back or approve. When in doubt and the reply has no blocking words, such as \"blocked on you\", " +
-  "\"needs you\", \"I need\", \"waiting for your\", \"approve\", or \"only you can\", it is not an ask.";
+  "\"needs you\", \"I need\", \"waiting for your\", \"approve\", or \"only you can\", it is not an ask. " +
+  "A \"Blocked on you\" heading with \"Nothing\" or \"None\" under it says that no ask exists: it is not an ask.";
 
 const noveltyChoices = [
   { value: "new", description: "At least one ask needs a new inbox item." },
@@ -184,6 +185,8 @@ function findQuote(quoted: string | null, reply: string): RegExpExecArray | null
 }
 
 const blockedOnYou = /^\s*(?:[-*]\s+|#{1,6}\s+)?\*{0,2}blocked on you\*{0,2}(?::\*{0,2}\s*(.*)|\s*)$/i;
+const emptyBlocked = /^\s*(?:[-*]\s+|#{1,6}\s+)?\*{0,2}blocked on you\*{0,2}:?\*{0,2}[ \t]*(.*)$/i;
+const nothingBlocked = /^[\s*_]*(?:(?:nothing|none|n\/a)(?![\w'])|[—–-]+\s*$)(?:\s+(?:right now|for now|now|at the moment)\b)?/i;
 const existingItem = /\(inbox\)|\b(?:decision card|(?:the |open )inbox item)\b|^\s*the card(?:\s+(?:for|about|on|in)\b|[.!]?\s*$)/i;
 const listMarker = /^(?: {0,3})(?:\d+[.)]|[-+*])[ \t]+/;
 
@@ -202,6 +205,22 @@ function reminderLines(reply: string) {
     }
   }
   return reminders;
+}
+
+/** Lines of a "Blocked on you" section that says nothing blocks: the heading and its "Nothing" line. */
+function emptyBlockedLines(reply: string) {
+  const lines = [...reply.matchAll(/[^\r\n]+/g)].filter(({ 0: line }) => line.trim());
+  const empty: { start: number; end: number }[] = [];
+  lines.forEach(({ 0: line, index }, at) => {
+    const heading = line.match(emptyBlocked);
+    if (!heading) return;
+    const next = lines[at + 1];
+    if (heading[1].trim() ? nothingBlocked.test(heading[1]) : next && nothingBlocked.test(next[0])) {
+      const last = heading[1].trim() ? { 0: line, index } : next;
+      empty.push({ start: index, end: last.index + last[0].length });
+    }
+  });
+  return empty;
 }
 
 // An optional tip: the user may do it, nothing waits on it.
@@ -283,6 +302,13 @@ function parseResponsesResponse(
   const openIds = new Set(openItems.map(({ id }) => id));
   const reminders = reminderLines(reply);
   if (reminders.length === 1 && reply.slice(reminders[0].start, reminders[0].end).trim() === reply.trim()) return [];
+  const empty = emptyBlockedLines(reply);
+  if (empty.length) {
+    // With no other blocking word left, the reply has no ask.
+    const rest = empty.reduceRight((text, { start, end }) => text.slice(0, start) + text.slice(end), reply);
+    if (!blockingWords.test(rest)) return [];
+    reminders.push(...empty);
+  }
   const lists = checklists(reply).filter(({ start, end }) =>
     !reminders.some((reminder) => reminder.start < end && reminder.end > start));
   const listAsks = new Map<number, { index: number; fullQuote: boolean }>();

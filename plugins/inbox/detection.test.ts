@@ -80,6 +80,33 @@ describe("inbox detection", () => {
     expect(await detect(input)).toMatchObject({ outcome: "no-ask", asks: [] });
   });
 
+  it.each([
+    "**Blocked on you** Nothing. Wait for the Commander.",
+    "**Blocked on you:** none now",
+    "**Blocked on you**\nNothing.\n\nWait for the Commander to review.",
+    "## Blocked on you\n\n—\n\nWait for the Commander.",
+  ])("makes no item from an empty Blocked on you section: %j", async (reply) => {
+    const { detect, fetch, input } = setup(reply);
+    fetch
+      .mockResolvedValueOnce(Response.json({ answers: [predicate("ask", 0.9)] }))
+      .mockResolvedValueOnce(extraction([{ ...ask, kind: "do", excerpt: "Wait for the Commander" }]));
+
+    expect(await detect(input)).toMatchObject({ outcome: "no-ask", asks: [] });
+  });
+
+  it("keeps a real ask next to an empty Blocked on you section", async () => {
+    const decision = "Please tell me which region we should use for the search index.";
+    const { detect, fetch, input } = setup("**Blocked on you:** Nothing.\n\n" + decision);
+    fetch
+      .mockResolvedValueOnce(Response.json({ answers: [predicate("ask", 0.9)] }))
+      .mockResolvedValueOnce(extraction([
+        { ...ask, kind: "do", question: "Nothing?", excerpt: "Blocked on you:** Nothing." },
+        { ...ask, excerpt: decision },
+      ]));
+
+    expect((await detect(input)).asks.map(({ excerpt }) => excerpt)).toEqual([decision]);
+  });
+
   it("keeps a new decision next to an existing-card reminder", async () => {
     const reminder = "Blocked on you: the rollout decision card.";
     const decision = "Which region should we use for the new search index?";
