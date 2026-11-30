@@ -9,7 +9,7 @@
 // The three share one store (hooks/use-inbox.ts). This file talks to the
 // server only through the RPC contract, and imports its types only.
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { ClipboardEvent, DragEvent, ReactNode } from "react";
 import {
   Markdown,
   UrlLink,
@@ -46,6 +46,11 @@ import {
   useNow,
   type InboxRpc,
 } from "./hooks/use-inbox";
+import {
+  imageFiles,
+  useReplyImages,
+  type ReplyImage,
+} from "./hooks/use-reply-images";
 import { Button } from "./components/ui/button";
 import { Icon } from "./components/ui/icon";
 import {
@@ -828,6 +833,57 @@ function MultiDecisionForm({
   );
 }
 
+/**
+ * The pasted images of a reply, with the look of the bb composer's
+ * attachment chips: a thumbnail with a remove button, dimmed while it uploads.
+ */
+function ReplyImages({
+  images,
+  onRemove,
+}: {
+  images: readonly ReplyImage[];
+  onRemove: (id: string) => void;
+}) {
+  if (images.length === 0) return null;
+  return (
+    <div aria-label="Images" className="flex flex-wrap gap-2 px-4 pt-1 pb-1.5">
+      {images.map((image) =>
+        image.uploaded === null ? (
+          <div
+            key={image.id}
+            role="status"
+            aria-label={`Uploading ${image.name}`}
+            className="relative shrink-0 overflow-hidden rounded-md border border-border bg-surface-recessed"
+          >
+            <img src={image.previewUrl} alt="" className="h-16 w-24 object-cover opacity-50" />
+            <span className="absolute inset-x-0 bottom-0 flex items-center justify-center gap-1 bg-background/90 py-1 text-xs text-foreground">
+              <Icon name="Loading" className="size-3 animate-spin motion-reduce:animate-none" />
+              Uploading
+            </span>
+          </div>
+        ) : (
+          <div key={image.id} className="relative shrink-0">
+            <div className="overflow-hidden rounded-md border border-border bg-surface-recessed">
+              <img src={image.previewUrl} alt={image.name} className="h-16 w-24 object-cover" />
+            </div>
+            <button
+              type="button"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => onRemove(image.id)}
+              className="group/reply-image-remove absolute top-1 right-1 z-10 inline-flex size-4 items-center justify-center rounded-full text-white focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none max-md:pointer-coarse:-top-1 max-md:pointer-coarse:-right-1 max-md:pointer-coarse:size-7"
+              aria-label={`Remove ${image.name}`}
+            >
+              <span className="inline-flex size-4 items-center justify-center rounded-full bg-black/55 transition-colors group-hover/reply-image-remove:bg-black/70">
+                <Icon name="X" className="size-3" />
+              </span>
+            </button>
+          </div>
+        ),
+      )}
+    </div>
+  );
+}
+
 function ReplyBox({
   item,
   busy,
@@ -843,27 +899,44 @@ function ReplyBox({
 }) {
   const [text, setText] = useState("");
   const isCard = item.source === "card";
+  const images = useReplyImages(item);
+  const value = text.trim();
+  // A card takes its answer as text; its images go along with that text.
+  const canSend =
+    !busy && !images.uploading && (value !== "" || (!isCard && images.uploaded.length > 0));
   const send = () => {
-    const value = text.trim();
-    if (!value) return;
+    if (!canSend) return;
+    const attached = images.uploaded.length ? { images: images.uploaded } : {};
     void run("Replied", () =>
       rpc.call(
         "items_answer",
         isCard
-          ? { id: item.id, answers: [{ text: value }] }
-          : { id: item.id, text: value },
+          ? { id: item.id, answers: [{ text: value }], ...attached }
+          : { id: item.id, ...(value ? { text: value } : {}), ...attached },
       ),
     );
+  };
+  const takeImages = (event: ClipboardEvent | DragEvent, data: DataTransfer | null) => {
+    const files = imageFiles(data);
+    if (files.length === 0) return;
+    event.preventDefault();
+    images.add(files);
   };
   return (
     <div className="border-t border-border transition-colors duration-150 first:border-t-0 focus-within:bg-surface-raised focus-within:ring-1 focus-within:ring-ring focus-within:ring-inset">
       <PanelLabel>{label}</PanelLabel>
+      <ReplyImages images={images.images} onRemove={images.remove} />
       <textarea
         aria-label={isCard ? "Own answer" : "Reply"}
         value={text}
         rows={2}
         placeholder={isCard ? "Write your own answer" : "Write a reply to the thread"}
         onChange={(event) => setText(event.target.value)}
+        onPaste={(event) => takeImages(event, event.clipboardData)}
+        onDragOver={(event) => {
+          if (Array.from(event.dataTransfer.types).includes("Files")) event.preventDefault();
+        }}
+        onDrop={(event) => takeImages(event, event.dataTransfer)}
         onKeyDown={(event) => {
           if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
             event.preventDefault();
@@ -872,6 +945,11 @@ function ReplyBox({
         }}
         className="block field-sizing-content min-h-14 w-full resize-y bg-transparent px-4 py-1 text-sm leading-relaxed placeholder:text-muted-foreground/80 focus-visible:outline-none"
       />
+      {images.error && (
+        <p role="alert" className="px-4 pt-1 text-xs text-destructive">
+          {images.error}
+        </p>
+      )}
       <div className="flex items-center justify-end gap-3 px-4 pt-1 pb-3">
         <span className="flex items-center gap-1 text-[11px] text-muted-foreground">
           <Kbd>Ctrl</Kbd>/<Kbd>⌘</Kbd>
@@ -881,8 +959,8 @@ function ReplyBox({
         </span>
         <Button
           size="sm"
-          variant={text.trim() ? "default" : "outline"}
-          disabled={busy || !text.trim()}
+          variant={canSend ? "default" : "outline"}
+          disabled={!canSend}
           onClick={send}
         >
           Send

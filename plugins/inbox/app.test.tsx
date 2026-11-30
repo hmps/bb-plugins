@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { Item } from "./contract";
 import { resetInboxStore } from "./hooks/use-inbox";
@@ -384,5 +384,97 @@ describe("page", () => {
       expect(callsTo(two, "items_dismiss")).toEqual([{ id: second.id }]),
     );
     expect(callsTo(one, "items_dismiss")).toEqual([]);
+  });
+});
+
+describe("reply images", () => {
+  // jsdom has no object URLs.
+  URL.createObjectURL ??= () => "blob:preview";
+  URL.revokeObjectURL ??= () => {};
+
+  const png = (name: string) => new File(["png"], name, { type: "image/png" });
+
+  function setup(tool: Item, upload: (args: unknown) => Promise<unknown>) {
+    return renderSlot(panel, { subPath: tool.id }, {
+      rpc: rpcFor([tool]),
+      sdk: { projects: { attachments: { upload } } } as never,
+    });
+  }
+
+  it("uploads a pasted image to the thread's project and sends its path with the reply", async () => {
+    const tool = item({ readAt: NOW });
+    let finish!: () => void;
+    const upload = vi.fn(
+      (args: unknown) =>
+        new Promise((resolve) => {
+          finish = () =>
+            resolve({
+              type: "localImage",
+              path: ".bb/attachments/shot.png",
+              name: (args as { filename: string }).filename,
+              sizeBytes: 3,
+            });
+        }),
+    );
+    const slot = setup(tool, upload);
+    await screen.findByRole("heading", { name: "Ship it now?" });
+    const box = screen.getByRole("textbox", { name: "Reply" });
+
+    fireEvent.paste(box, { clipboardData: { files: [png("shot.png")], items: [], types: ["Files"] } });
+    expect(await screen.findByRole("status", { name: "Uploading shot.png" })).toBeTruthy();
+    expect(upload).toHaveBeenCalledWith(expect.objectContaining({ projectId: "p1", filename: "shot.png" }));
+    const send = screen.getByRole("button", { name: "Send" }) as HTMLButtonElement;
+    expect(send.disabled).toBe(true);
+
+    finish();
+    expect(await screen.findByRole("button", { name: "Remove shot.png" })).toBeTruthy();
+    fireEvent.change(box, { target: { value: "Like this" } });
+    fireEvent.click(send);
+    await waitFor(() =>
+      expect(callsTo(slot, "items_answer")).toEqual([
+        { id: tool.id, text: "Like this", images: [{ path: ".bb/attachments/shot.png", name: "shot.png" }] },
+      ]),
+    );
+  });
+
+  it("sends images with no text, drops removed ones, and keeps a plain paste as text", async () => {
+    const tool = item({ readAt: NOW });
+    const upload = vi.fn(async (args: unknown) => {
+      const name = (args as { filename: string }).filename;
+      return { type: "localImage", path: `.bb/attachments/${name}`, name, sizeBytes: 3 };
+    });
+    const slot = setup(tool, upload);
+    await screen.findByRole("heading", { name: "Ship it now?" });
+    const box = screen.getByRole("textbox", { name: "Reply" });
+
+    // A text paste is not taken: the browser inserts the text as usual.
+    const plain = fireEvent.paste(box, { clipboardData: { files: [], items: [], types: ["text/plain"] } });
+    expect(plain).toBe(true);
+    expect(upload).not.toHaveBeenCalled();
+
+    fireEvent.paste(box, { clipboardData: { files: [png("a.png"), png("b.png")], items: [], types: ["Files"] } });
+    fireEvent.click(await screen.findByRole("button", { name: "Remove a.png" }));
+    await screen.findByRole("button", { name: "Remove b.png" });
+    expect(screen.queryByRole("button", { name: "Remove a.png" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(callsTo(slot, "items_answer")).toEqual([
+        { id: tool.id, images: [{ path: ".bb/attachments/b.png", name: "b.png" }] },
+      ]),
+    );
+  });
+
+  it("shows an upload failure and keeps the reply sendable as text", async () => {
+    const tool = item({ readAt: NOW });
+    setup(tool, async () => {
+      throw new Error("too large");
+    });
+    await screen.findByRole("heading", { name: "Ship it now?" });
+    fireEvent.paste(screen.getByRole("textbox", { name: "Reply" }), {
+      clipboardData: { files: [png("big.png")], items: [], types: ["Files"] },
+    });
+    expect((await screen.findByRole("alert")).textContent).toContain("Could not upload big.png: too large");
+    expect(screen.queryByRole("status", { name: "Uploading big.png" })).toBeNull();
   });
 });
