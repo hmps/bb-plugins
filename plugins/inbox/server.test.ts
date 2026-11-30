@@ -521,6 +521,30 @@ describe("inbox_ask", () => {
     expect(closed.answer).toContain("(1 image: a.png)");
   });
 
+  it("lets an answer close its card when a sync read was in flight", async () => {
+    const t = await setup();
+    await t.harness.behavior.emitThreadEvent("interaction.pending", { thread: t.thread("thr_a"), interaction: card() as never });
+    const [item] = await t.list();
+    let release!: () => void;
+    t.harness.sdk.stub("threads.interactions.get", () =>
+      new Promise((resolve) => (release = () => resolve(card({ status: "resolved" })))),
+    );
+    let sent!: () => void;
+    t.harness.sdk.stub("threads.send", () => new Promise((resolve) => (sent = () => resolve({}))));
+    const sync = t.idle("thr_a", null);
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    const answer = t.harness.behavior.callRpc("items_answer", {
+      id: item!.id,
+      answers: [{ text: "Neither" }],
+      images: [{ path: "a.png", name: "a.png" }],
+    });
+    await vi.waitFor(() => expect(sent).toBeTypeOf("function"));
+    release();
+    await sync;
+    sent();
+    expect(await answer).toMatchObject({ closeReason: "answered" });
+  });
+
   it("says so when a card's images fail after its answer", async () => {
     const t = await setup();
     await t.harness.behavior.emitThreadEvent("interaction.pending", { thread: t.thread("thr_a"), interaction: card() as never });

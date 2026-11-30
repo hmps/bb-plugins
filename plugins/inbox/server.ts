@@ -566,21 +566,26 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
      * Reads a card item's interaction. When it is no longer pending, closes
      * the item with "card-settled" and returns it. Otherwise returns null.
      */
-    async function refreshCard(item: Item): Promise<Item | null> {
+    async function refreshCard(item: Item, fromSync = false): Promise<Item | null> {
       if (!item.card) return null;
       let interaction;
+      // Background sync leaves an item to an answer in progress: that answer
+      // closes it, with its own reason and text.
+      const answering = () => fromSync && busyItems.has(item.id);
       try {
         interaction = await bb.sdk.threads.interactions.get({
           threadId: item.threadId,
           interactionId: item.card.interactionId,
         });
       } catch (error) {
+        if (answering()) return null;
         if (error instanceof experimental_BbHttpError && error.status === 404) {
           return closeItem(item.id, "card-settled");
         }
         bb.log.warn(`card ${item.card.interactionId}: read failed: ${errorMessage(error)}`);
         return null;
       }
+      if (answering()) return null;
       if (interaction.status === "pending" || interaction.status === "resolving") return null;
       return closeItem(item.id, "card-settled", resolutionDetail(interaction));
     }
@@ -588,9 +593,8 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
     async function syncCards(threadId?: string): Promise<void> {
       for (const item of store.liveCards(threadId)) {
         if (lifetime.signal.aborted) return;
-        // An answer in progress closes the item itself.
         if (busyItems.has(item.id)) continue;
-        await refreshCard(item);
+        await refreshCard(item, true);
       }
     }
 
