@@ -465,6 +465,62 @@ describe("inbox_ask", () => {
     expect(closed).toMatchObject({ status: "closed", closeReason: "answered", answer: "Call it Atlas" });
   });
 
+  it("sends pasted images after the text as localImage input", async () => {
+    const t = await setup();
+    await t.harness.behavior.callAgentTool(TOOL_NAME, { kind: "decide", question: "Which layout?" }, { threadId: "thr_a" });
+    const [item] = await t.list();
+    const images = [
+      { path: ".bb/attachments/a.png", name: "a.png" },
+      { path: ".bb/attachments/b.png", name: "b.png" },
+    ];
+    const closed = (await t.harness.behavior.callRpc("items_answer", { id: item!.id, text: "Like this", images })) as Item;
+
+    expect(t.sends()[0]!.input).toEqual([
+      { type: "text", text: `[Inbox] Answer to ${item!.id}: Which layout?\n\nLike this`, mentions: [] },
+      { type: "localImage", path: ".bb/attachments/a.png" },
+      { type: "localImage", path: ".bb/attachments/b.png" },
+    ]);
+    expect(closed.answer).toBe("Like this\n\n(2 images: a.png, b.png)");
+  });
+
+  it("sends images with no text, and refuses an empty reply", async () => {
+    const t = await setup();
+    await t.harness.behavior.callAgentTool(TOOL_NAME, { kind: "decide", question: "Which layout?" }, { threadId: "thr_a" });
+    const [item] = await t.list();
+    await expect(t.harness.behavior.callRpc("items_answer", { id: item!.id })).rejects.toThrow();
+    expect(t.sends()).toHaveLength(0);
+
+    const images = [{ path: ".bb/attachments/a.png", name: "a.png" }];
+    const closed = (await t.harness.behavior.callRpc("items_answer", { id: item!.id, images })) as Item;
+    expect(t.sends()[0]!.input).toEqual([
+      { type: "text", text: `[Inbox] Answer to ${item!.id}: Which layout?`, mentions: [] },
+      { type: "localImage", path: ".bb/attachments/a.png" },
+    ]);
+    expect(closed.answer).toBe("(1 image: a.png)");
+  });
+
+  it("answers a card with text and sends its images in a second message", async () => {
+    const t = await setup();
+    await t.harness.behavior.emitThreadEvent("interaction.pending", { thread: t.thread("thr_a"), interaction: card() as never });
+    const [item] = await t.list();
+    const images = [{ path: ".bb/attachments/a.png", name: "a.png" }];
+    const closed = (await t.harness.behavior.callRpc("items_answer", {
+      id: item!.id,
+      answers: [{ text: "Neither, see image" }],
+      images,
+    })) as Item;
+
+    expect(t.calls("threads.interactions.respond")[0]![0]).toMatchObject({
+      value: { answers: [{ text: "Neither, see image" }] },
+    });
+    expect(t.sends()[0]!.input).toEqual([
+      { type: "text", text: `[Inbox] Images for the answer to ${item!.id}: Which database?`, mentions: [] },
+      { type: "localImage", path: ".bb/attachments/a.png" },
+    ]);
+    expect(closed).toMatchObject({ status: "closed", closeReason: "answered" });
+    expect(closed.answer).toContain("(1 image: a.png)");
+  });
+
   it("hands an item to the parent thread", async () => {
     const t = await setup({ parents: { thr_child: "thr_parent" } });
     await t.harness.behavior.callAgentTool(TOOL_NAME, { kind: "do", question: "Rotate the key" }, { threadId: "thr_child" });
