@@ -218,6 +218,62 @@ describe("inbox detection", () => {
     if (report) expect(asks[0].context).toContain(report.trim());
   });
 
+  const statusReport = (last: string) => [
+    "I started the deploy of main tip abc1234. Nothing is live yet.",
+    "",
+    "- **Order:**",
+    "    1. Search first, because #12 sends it a new field.",
+    "    2. Then Workers and Web.",
+    "- **Classification:**",
+    "    - Search is non-critical.",
+    "    - Apart from your two yeses, I read no reserved matter, so the desk approves it.",
+    "- **Behind flags:** #20 is behind video_attachments, which is internal.",
+    "- **Flag state:** the registry shows video_attachments at stage internal.",
+    "- **Website:** it serves def5678, and I archived that mission.",
+    last,
+    "",
+    "I will report the serving commits when the crew completes.",
+  ].join("\n");
+
+  it("makes no item for a user smoke check in a deploy status report", async () => {
+    const check = 'the crew does not sign in, so you check the "Insert video" button in the sequence editor yourself.';
+    const { detect, fetch, input } = setup(statusReport(`- **Smoke check:** ${check}`));
+    fetch
+      .mockResolvedValueOnce(Response.json({ answers: [predicate("ask", 0.9)] }))
+      .mockResolvedValueOnce(extraction([{
+        ...doAsk(check),
+        question: 'Can you check the "Insert video" button in the sequence editor?',
+      }]));
+
+    expect(await detect(input)).toMatchObject({ outcome: "no-ask", asks: [] });
+  });
+
+  it("keeps the one real ask of a status report as its own item", async () => {
+    const blocker = "pick EU or US for the backup region, so the crew can create the bucket.";
+    const question = "Which region should the backup bucket use, EU or US?";
+    const { detect, fetch, input } = setup(statusReport(`- **Blocked on you:** ${blocker}`));
+    fetch
+      .mockResolvedValueOnce(Response.json({ answers: [predicate("ask", 0.9)] }))
+      .mockResolvedValueOnce(extraction([{ ...doAsk(blocker), question, context: "The crew waits on the region." }]));
+
+    const { asks } = await detect(input);
+    expect(asks).toHaveLength(1);
+    expect(asks[0]).toMatchObject({ question, context: "The crew waits on the region." });
+    expect(asks[0].excerpt).toBe(blocker);
+  });
+
+  it.each([
+    "When Web is live, you open the editor and check the button.",
+    "Later, check the Insert video button in the editor.",
+  ])("makes no item for a later check that nothing waits on: %s", async (tip) => {
+    const { detect, fetch, input } = setup(`The deploy runs, and the desk approves each step. ${tip}`);
+    fetch
+      .mockResolvedValueOnce(Response.json({ answers: [predicate("ask", 0.9)] }))
+      .mockResolvedValueOnce(extraction([doAsk(tip)]));
+
+    expect(await detect(input)).toMatchObject({ outcome: "no-ask", asks: [] });
+  });
+
   it("drops a new ask when extraction cannot supply context", async () => {
     const { detect, fetch, input } = setup("Can you handle this?");
     fetch
