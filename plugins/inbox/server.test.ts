@@ -521,6 +521,40 @@ describe("inbox_ask", () => {
     expect(closed.answer).toContain("(1 image: a.png)");
   });
 
+  it("says so when a card's images fail after its answer", async () => {
+    const t = await setup();
+    await t.harness.behavior.emitThreadEvent("interaction.pending", { thread: t.thread("thr_a"), interaction: card() as never });
+    const [item] = await t.list();
+    t.harness.sdk.stub("threads.send", async () => {
+      throw new Error("upload missing");
+    });
+    await expect(
+      t.harness.behavior.callRpc("items_answer", {
+        id: item!.id,
+        answers: [{ text: "Neither" }],
+        images: [{ path: "a.png", name: "a.png" }],
+      }),
+    ).rejects.toThrow(/card is answered, but its images were not sent/);
+    expect(await t.list()).toEqual([]);
+  });
+
+  it("refuses an image path outside the project attachments", async () => {
+    const t = await setup();
+    await t.harness.behavior.callAgentTool(TOOL_NAME, { kind: "decide", question: "Which layout?" }, { threadId: "thr_a" });
+    const [item] = await t.list();
+    for (const path of ["/etc/passwd", "../secret.png", "a/../../b.png", "C:\\x.png", "file:///x.png", "sub\\x.png"]) {
+      await expect(
+        t.harness.behavior.callRpc("items_answer", { id: item!.id, images: [{ path, name: "x.png" }] }),
+      ).rejects.toThrow();
+    }
+    expect(t.sends()).toHaveLength(0);
+    await t.harness.behavior.callRpc("items_answer", {
+      id: item!.id,
+      images: [{ path: "shot-1796055577663-n0ixdw.png", name: "shot.png" }],
+    });
+    expect(t.sends()).toHaveLength(1);
+  });
+
   it("hands an item to the parent thread", async () => {
     const t = await setup({ parents: { thr_child: "thr_parent" } });
     await t.harness.behavior.callAgentTool(TOOL_NAME, { kind: "do", question: "Rotate the key" }, { threadId: "thr_child" });

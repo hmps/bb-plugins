@@ -588,6 +588,8 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
     async function syncCards(threadId?: string): Promise<void> {
       for (const item of store.liveCards(threadId)) {
         if (lifetime.signal.aborted) return;
+        // An answer in progress closes the item itself.
+        if (busyItems.has(item.id)) continue;
         await refreshCard(item);
       }
     }
@@ -900,7 +902,11 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
             await sendToThread(item.threadId, cardImagesMessage(item), images);
           } catch (error) {
             bb.log.warn(`images for ${item.id} not sent: ${errorMessage(error)}`);
-            return closeItem(item.id, "answered", `${describeCardResponse(item.card, response)}\n\n(images not sent)`);
+            closeItem(item.id, "answered", `${describeCardResponse(item.card, response)}\n\n(images not sent)`);
+            refuse(
+              "conflict",
+              `The card is answered, but its images were not sent: ${errorMessage(error)}. Paste them in the thread.`,
+            );
           }
         }
         return closeItem(

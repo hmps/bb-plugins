@@ -103,7 +103,17 @@ export type CardResponse = z.infer<typeof cardResponseSchema>;
 
 /** An image uploaded to the thread's project attachments, for a reply. */
 export const answerImageSchema = z.strictObject({
-  path: z.string().min(1).max(1_024),
+  // An upload path is a bare file name in the project's attachments. Refuse
+  // an absolute path, a parent step, or a URL, so a reply cannot point the
+  // agent at a file outside them.
+  path: z
+    .string()
+    .min(1)
+    .max(1_024)
+    .refine(
+      (path) => !/^(?:[\\/]|[a-z][a-z0-9+.-]*:)/i.test(path) && !path.includes("\\") && !path.split("/").includes(".."),
+      "must be a relative project attachment path",
+    ),
   name: z.string().min(1).max(255),
 });
 export type AnswerImage = z.infer<typeof answerImageSchema>;
