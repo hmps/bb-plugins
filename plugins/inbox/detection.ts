@@ -282,6 +282,9 @@ function checklists(reply: string) {
   });
 }
 
+// A question that names no real thing to do, as "Can you complete this checklist?".
+const genericQuestion = /^(?:(?:can|could|will|would) you |please )?(?:complete|finish|do|follow|go through|work through)\s+(?:all\s+)?(?:of\s+)?(?:this|these|the|those|that|my|our)\s+(?:\w+\s+)?(?:checklist|list|steps?|tasks?|items?)\b/i;
+
 function parseResponsesResponse(
   body: unknown,
   openItems: DetectionOpenItem[],
@@ -342,18 +345,17 @@ function parseResponsesResponse(
       const fullQuote = quote.index <= list.start && quote.index + quote[0].length > list.lastStep;
       const previous = listAsks.get(list.start);
       if (previous && (previous.fullQuote || !fullQuote)) continue;
-      const checklist = [list.intro, list.steps].filter(Boolean).join("\n\n");
-      if (checklist.length > LIMITS.context) continue;
-      if (!fullQuote) found.question = "Can you complete this checklist?";
-      const summary = fullQuote && found.context && !found.context.includes(list.steps) ? found.context : null;
-      found.context = summary && summary.length + checklist.length + 2 <= LIMITS.context
-        ? `${summary}\n\n${checklist}`
-        : checklist;
-      found.excerpt = clipStart(checklist);
-      if (!fullQuote) {
-        found.options = null;
-        found.recommendation = null;
-        found.repeatOfItemId = null;
+      if (fullQuote) {
+        const checklist = [list.intro, list.steps].filter(Boolean).join("\n\n");
+        if (checklist.length > LIMITS.context) continue;
+        const summary = found.context && !found.context.includes(list.steps) ? found.context : null;
+        found.context = summary && summary.length + checklist.length + 2 <= LIMITS.context
+          ? `${summary}\n\n${checklist}`
+          : checklist;
+        found.excerpt = clipStart(checklist);
+      } else if (!found.question || genericQuestion.test(found.question)) {
+        // A partial quote keeps the question of the model. A missing or generic question is no ask.
+        continue;
       }
       const index = previous?.index ?? detected.length;
       detected[index] = found;
