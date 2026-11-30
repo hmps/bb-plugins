@@ -21,7 +21,9 @@ const askInstructions =
   "An ask exists only when work cannot continue until the user acts or decides, or the reply says the " +
   "user must do it. Optional tips and suggestions (\"while you wait\", \"you can\", \"if you want\", " +
   "\"try\", \"you may want to\"), steps the user may take while an agent already works on the problem, and " +
-  "test hints that only help are not asks. A \"Try these:\" list is an ask only when the reply asks the user " +
+  "test hints that only help are not asks. A check for the user after a future event that nothing waits on, " +
+  "such as \"when Web is live, check …\", \"later, you can …\", or a smoke check after a deploy, is not an ask. " +
+  "A status report in labelled bullets is not a checklist. A \"Try these:\" list is an ask only when the reply asks the user " +
   "to report back or approve. When in doubt and the reply has no blocking words, such as \"blocked on you\", " +
   "\"needs you\", \"I need\", \"waiting for your\", \"approve\", or \"only you can\", it is not an ask.";
 
@@ -203,9 +205,10 @@ function reminderLines(reply: string) {
 }
 
 // An optional tip: the user may do it, nothing waits on it.
-const optionalTip = /\b(?:while you wait|in the meantime|meanwhile|you can|you could|if you (?:want|like|wish|prefer)|you (?:may|might) want to|feel free|optional(?:ly)?|try)\b/i;
+const optionalTip = /\b(?:while you wait|in the meantime|meanwhile|you can|you could|if you (?:want|like|wish|prefer)|you (?:may|might) want to|feel free|optional(?:ly)?|try|later|smoke check|(?:when|once|after) [^.!?\r\n]{0,40}\b(?:is|are|goes|go) live)\b/i;
 // Words that say work waits on the user, or that ask for a report back.
-const blockingWords = /\b(?:blocked on you|needs? you|I need|waiting (?:for|on) your?|(?<!\bno )approv\w*|only you can|you(?:'ll| will)? (?:must|need to|have to)|tell me|let me know|report back|paste|send me)\b/i;
+// "approve" counts only as a request to the user, not as "the desk approves it".
+const blockingWords = /\b(?:blocked on you|needs? you|I need|waiting (?:for|on) your?|only you can|you(?:'ll| will)? (?:must|need to|have to)|tell me|let me know|report back|paste|send me|please|before I|your approval|(?<!\bno )(?:needs?|awaiting) (?:your )?approval)\b|(?:^|[.!?:;,]\s+|\b(?:please|you)\b[^.!?\r\n]{0,30}\b)approve\b/im;
 
 /** The sentences of the reply that the span [start, end) touches. */
 function sentencesAround(reply: string, start: number, end: number): string {
@@ -218,25 +221,39 @@ function sentencesAround(reply: string, start: number, end: number): string {
 // Keep blank lines and indented continuation lines within the same Markdown list.
 const listItem = /^ {0,3}(?:\d+[.)]|[-+*])[ \t]+\S.*$/gm;
 const listContinuation = /^(?:[ \t]*|[ \t]+[^\r\n]*)$/;
+// A labelled status bullet, as "**Order:**" or "Flag state: …".
+const statusLabel = /^(?:\*\*[^*\r\n]{1,40}(?::\*\*|\*\*:)|[A-Z][\w ()/-]{0,30}:(?=\s|$))/;
 const reportResult = /^(?:(?:when|once|after|if)\b.*?\b(?:tell me|let me know|report|paste|send|share)|please\b.*?\b(?:tell me|let me know|report))\b/is;
 
 function checklists(reply: string) {
-  const lists: { start: number; lastStep: number; end: number; intro: string }[] = [];
+  const lists: {
+    start: number; lastStep: number; end: number; intro: string; indent: number; items: number; labelled: number;
+  }[] = [];
   let lastList: (typeof lists)[number] | undefined;
   for (const item of reply.matchAll(listItem)) {
     const start = item.index;
     const end = start + item[0].length;
+    const indent = item[0].search(/\S/);
+    const labelled = statusLabel.test(item[0].replace(listMarker, "")) ? 1 : 0;
     const between = lastList && reply.slice(lastList.end, start);
     if (lastList && between?.split(/\r?\n/).every((line) => listContinuation.test(line))) {
       lastList.lastStep = start;
       lastList.end = end;
+      // Only top-level items say whether the list is a status report.
+      if (indent <= lastList.indent) {
+        lastList.items++;
+        lastList.labelled += labelled;
+      }
       continue;
     }
     const intro = reply.slice(0, start).trimEnd().split(/\r?\n/).at(-1)?.trim() ?? "";
-    lastList = { start, lastStep: start, end, intro };
+    lastList = { start, lastStep: start, end, intro, indent, items: 1, labelled };
     lists.push(lastList);
   }
-  return lists.filter((list) => list.start !== list.lastStep).map((list) => {
+  // A status report in labelled bullets is not a checklist: each ask in it stands alone.
+  // An intro that ends in a colon names one task, so its labelled steps still group.
+  const isStatus = (list: (typeof lists)[number]) => list.labelled * 2 >= list.items && !list.intro.endsWith(":");
+  return lists.filter((list) => list.start !== list.lastStep && !isStatus(list)).map((list) => {
     const tail = reply.slice(list.end);
     // A final step can wrap. A following request for the result belongs to the task.
     const wrapped = tail.match(/^(?:\r?\n[ \t]+[^\r\n]+)*/)?.[0] ?? "";
