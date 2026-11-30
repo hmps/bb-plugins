@@ -182,8 +182,31 @@ describe("inbox detection", () => {
 
     const result = await detect(input);
     expect(result.outcome).toBe("asks");
+    // The model quotes each step alone: the first step gives the one item, with its own question.
     expect(result.asks).toHaveLength(1);
-    expect(result.asks[0].context).toBe(checklist);
+    expect(result.asks[0].question).toBe(steps[0]);
+    expect(result.asks[0].excerpt).toBe(steps[0]);
+    expect(result.asks[0].question).not.toMatch(/checklist/i);
+  });
+
+  it("makes no generic checklist item for bold-name bullets with links", async () => {
+    const bullets = [
+      "- **Alice Example** asks about a refund. [Open in Gmail](https://mail.example.com/a)",
+      "- **Bob Sample** asks about a login error. [Open in Gmail](https://mail.example.com/b)",
+    ];
+    const reply = "A customer email came in, and the triage wrote a reply draft for you:\n\n" + bullets.join("\n");
+    const { detect, fetch, input } = setup(reply);
+    fetch
+      .mockResolvedValueOnce(Response.json({ answers: [predicate("ask", 0.9)] }))
+      .mockResolvedValueOnce(extraction([
+        { ...ask, kind: "do", question: "Review the refund reply draft for Alice Example.", context: "The draft is in Gmail.", options: null, excerpt: bullets[0] },
+        { ...ask, kind: "do", question: "Can you complete this checklist?", context: null, options: null, excerpt: bullets[1] },
+      ]));
+
+    const result = await detect(input);
+    expect(result.asks.map(({ question }) => question)).toEqual(["Review the refund reply draft for Alice Example."]);
+    expect(result.asks[0].excerpt).toBe(bullets[0]);
+    expect(result.asks[0].context).toBe("The draft is in Gmail.");
   });
 
   const doAsk = (excerpt: string): DetectedAsk => ({
@@ -252,7 +275,6 @@ describe("inbox detection", () => {
 
     const { asks } = await detect(input);
     expect(asks).toHaveLength(count);
-    if (report) expect(asks[0].context).toContain(report.trim());
   });
 
   const statusReport = (last: string) => [
