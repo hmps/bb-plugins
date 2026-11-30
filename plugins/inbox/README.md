@@ -44,6 +44,14 @@ The page refetches on the realtime signal `items-changed`
 | Hand to parent | Sends the item to the source thread's parent thread and closes it.                               |
 | Close          | Closes without a message (`bb inbox close`, `items_close`).                                      |
 
+Paste or drop images into the reply box to send them with the reply (at
+most 10). Each image uploads at once to the source thread's project
+attachments, as in the bb composer, and goes to the thread as a
+`localImage` input after the text, so the agent gets a file path. A
+tool or detected item can take images with no text. A card takes its
+answer as text; its images follow in a second message,
+`[Inbox] Images for the answer to inb_…`.
+
 An item also closes when its thread is archived or deleted, when its card
 settles outside the inbox, or when detection sees a later reply that
 resolves it (tool and detected items only).

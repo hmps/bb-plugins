@@ -465,6 +465,120 @@ describe("inbox_ask", () => {
     expect(closed).toMatchObject({ status: "closed", closeReason: "answered", answer: "Call it Atlas" });
   });
 
+  it("sends pasted images after the text as localImage input", async () => {
+    const t = await setup();
+    await t.harness.behavior.callAgentTool(TOOL_NAME, { kind: "decide", question: "Which layout?" }, { threadId: "thr_a" });
+    const [item] = await t.list();
+    const images = [
+      { path: ".bb/attachments/a.png", name: "a.png" },
+      { path: ".bb/attachments/b.png", name: "b.png" },
+    ];
+    const closed = (await t.harness.behavior.callRpc("items_answer", { id: item!.id, text: "Like this", images })) as Item;
+
+    expect(t.sends()[0]!.input).toEqual([
+      { type: "text", text: `[Inbox] Answer to ${item!.id}: Which layout?\n\nLike this`, mentions: [] },
+      { type: "localImage", path: ".bb/attachments/a.png" },
+      { type: "localImage", path: ".bb/attachments/b.png" },
+    ]);
+    expect(closed.answer).toBe("Like this\n\n(2 images: a.png, b.png)");
+  });
+
+  it("sends images with no text, and refuses an empty reply", async () => {
+    const t = await setup();
+    await t.harness.behavior.callAgentTool(TOOL_NAME, { kind: "decide", question: "Which layout?" }, { threadId: "thr_a" });
+    const [item] = await t.list();
+    await expect(t.harness.behavior.callRpc("items_answer", { id: item!.id })).rejects.toThrow();
+    expect(t.sends()).toHaveLength(0);
+
+    const images = [{ path: ".bb/attachments/a.png", name: "a.png" }];
+    const closed = (await t.harness.behavior.callRpc("items_answer", { id: item!.id, images })) as Item;
+    expect(t.sends()[0]!.input).toEqual([
+      { type: "text", text: `[Inbox] Answer to ${item!.id}: Which layout?`, mentions: [] },
+      { type: "localImage", path: ".bb/attachments/a.png" },
+    ]);
+    expect(closed.answer).toBe("(1 image: a.png)");
+  });
+
+  it("answers a card with text and sends its images in a second message", async () => {
+    const t = await setup();
+    await t.harness.behavior.emitThreadEvent("interaction.pending", { thread: t.thread("thr_a"), interaction: card() as never });
+    const [item] = await t.list();
+    const images = [{ path: ".bb/attachments/a.png", name: "a.png" }];
+    const closed = (await t.harness.behavior.callRpc("items_answer", {
+      id: item!.id,
+      answers: [{ text: "Neither, see image" }],
+      images,
+    })) as Item;
+
+    expect(t.calls("threads.interactions.respond")[0]![0]).toMatchObject({
+      value: { answers: [{ text: "Neither, see image" }] },
+    });
+    expect(t.sends()[0]!.input).toEqual([
+      { type: "text", text: `[Inbox] Images for the answer to ${item!.id}: Which database?`, mentions: [] },
+      { type: "localImage", path: ".bb/attachments/a.png" },
+    ]);
+    expect(closed).toMatchObject({ status: "closed", closeReason: "answered" });
+    expect(closed.answer).toContain("(1 image: a.png)");
+  });
+
+  it("lets an answer close its card when a sync read was in flight", async () => {
+    const t = await setup();
+    await t.harness.behavior.emitThreadEvent("interaction.pending", { thread: t.thread("thr_a"), interaction: card() as never });
+    const [item] = await t.list();
+    let release!: () => void;
+    t.harness.sdk.stub("threads.interactions.get", () =>
+      new Promise((resolve) => (release = () => resolve(card({ status: "resolved" })))),
+    );
+    let sent!: () => void;
+    t.harness.sdk.stub("threads.send", () => new Promise((resolve) => (sent = () => resolve({}))));
+    const sync = t.idle("thr_a", null);
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    const answer = t.harness.behavior.callRpc("items_answer", {
+      id: item!.id,
+      answers: [{ text: "Neither" }],
+      images: [{ path: "a.png", name: "a.png" }],
+    });
+    await vi.waitFor(() => expect(sent).toBeTypeOf("function"));
+    release();
+    await sync;
+    sent();
+    expect(await answer).toMatchObject({ closeReason: "answered" });
+  });
+
+  it("says so when a card's images fail after its answer", async () => {
+    const t = await setup();
+    await t.harness.behavior.emitThreadEvent("interaction.pending", { thread: t.thread("thr_a"), interaction: card() as never });
+    const [item] = await t.list();
+    t.harness.sdk.stub("threads.send", async () => {
+      throw new Error("upload missing");
+    });
+    await expect(
+      t.harness.behavior.callRpc("items_answer", {
+        id: item!.id,
+        answers: [{ text: "Neither" }],
+        images: [{ path: "a.png", name: "a.png" }],
+      }),
+    ).rejects.toThrow(/card is answered, but its images were not sent/);
+    expect(await t.list()).toEqual([]);
+  });
+
+  it("refuses an image path outside the project attachments", async () => {
+    const t = await setup();
+    await t.harness.behavior.callAgentTool(TOOL_NAME, { kind: "decide", question: "Which layout?" }, { threadId: "thr_a" });
+    const [item] = await t.list();
+    for (const path of ["/etc/passwd", "../secret.png", "a/../../b.png", "C:\\x.png", "file:///x.png", "sub\\x.png"]) {
+      await expect(
+        t.harness.behavior.callRpc("items_answer", { id: item!.id, images: [{ path, name: "x.png" }] }),
+      ).rejects.toThrow();
+    }
+    expect(t.sends()).toHaveLength(0);
+    await t.harness.behavior.callRpc("items_answer", {
+      id: item!.id,
+      images: [{ path: "shot-1796055577663-n0ixdw.png", name: "shot.png" }],
+    });
+    expect(t.sends()).toHaveLength(1);
+  });
+
   it("hands an item to the parent thread", async () => {
     const t = await setup({ parents: { thr_child: "thr_parent" } });
     await t.harness.behavior.callAgentTool(TOOL_NAME, { kind: "do", question: "Rotate the key" }, { threadId: "thr_child" });

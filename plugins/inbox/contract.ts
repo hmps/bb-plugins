@@ -38,6 +38,8 @@ export const LIMITS = {
   ref: 120,
   answer: 4_000,
   note: 2_000,
+  /** Images pasted into one reply. */
+  images: 10,
 } as const;
 
 // ---------------------------------------------------------------------------
@@ -98,6 +100,23 @@ export const cardResponseSchema = z.strictObject({
   answers: z.array(cardAnswerSchema).min(1),
 });
 export type CardResponse = z.infer<typeof cardResponseSchema>;
+
+/** An image uploaded to the thread's project attachments, for a reply. */
+export const answerImageSchema = z.strictObject({
+  // An upload path is a bare file name in the project's attachments. Refuse
+  // an absolute path, a parent step, or a URL, so a reply cannot point the
+  // agent at a file outside them.
+  path: z
+    .string()
+    .min(1)
+    .max(1_024)
+    .refine(
+      (path) => !/^(?:[\\/]|[a-z][a-z0-9+.-]*:)/i.test(path) && !path.includes("\\") && !path.split("/").includes(".."),
+      "must be a relative project attachment path",
+    ),
+  name: z.string().min(1).max(255),
+});
+export type AnswerImage = z.infer<typeof answerImageSchema>;
 
 export const itemSchema = z.object({
   id: z.string(), // "inb_" + 10 url-safe chars
@@ -227,6 +246,10 @@ export const rpcContract = defineRpcContract({
    *   decision must have a suggested option). Answers the card in its thread.
    * - tool / detected: `text` or `acceptRecommendation`. Sends the answer to
    *   the thread as a message.
+   * - `images`: project attachment paths the page uploaded (pasted images).
+   *   They go to the thread as `localImage` input, the way the bb composer
+   *   sends them. With images, a tool or detected item needs no text. A card
+   *   takes its answer as text; its images follow in a second message.
    */
   items_answer: {
     input: z.object({
@@ -234,6 +257,7 @@ export const rpcContract = defineRpcContract({
       answers: z.array(cardAnswerSchema).min(1).optional(),
       text: z.string().trim().min(1).max(LIMITS.answer).optional(),
       acceptRecommendation: z.boolean().optional(),
+      images: z.array(answerImageSchema).min(1).max(LIMITS.images).optional(),
     }),
     output: itemSchema,
   },

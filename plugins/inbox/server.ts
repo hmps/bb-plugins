@@ -40,6 +40,7 @@ import {
   itemKindSchema,
   rpcContract,
   type AnswerCheckResult,
+  type AnswerImage,
   type AskInput,
   type CardAnswer,
   type CliItem,
@@ -201,7 +202,20 @@ function resolutionDetail(interaction: unknown): string | null {
 
 export function answerMessage(item: Item, answer: string): string {
   const ref = item.ref ? ` (ref: ${item.ref})` : "";
-  return `[Inbox] Answer to ${item.id}${ref}: ${item.question}\n\n${answer}`;
+  const head = `[Inbox] Answer to ${item.id}${ref}: ${item.question}`;
+  return answer ? `${head}\n\n${answer}` : head;
+}
+
+/** The second message of a card answer that had pasted images. */
+export function cardImagesMessage(item: Item): string {
+  return `[Inbox] Images for the answer to ${item.id}: ${item.question}`;
+}
+
+/** How a reply's images show in the stored answer, after its text. */
+export function withImagesNote(answer: string, images: readonly AnswerImage[]): string {
+  if (images.length === 0) return answer;
+  const note = `(${images.length === 1 ? "1 image" : `${images.length} images`}: ${images.map((image) => image.name).join(", ")})`;
+  return answer ? `${answer}\n\n${note}` : note;
 }
 
 export function doneMessage(item: Item, note: string | undefined): string {
@@ -469,13 +483,22 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
       return store.get(item.id) ?? item;
     }
 
-    async function sendToThread(threadId: string, text: string): Promise<void> {
+    async function sendToThread(
+      threadId: string,
+      text: string,
+      images: readonly AnswerImage[] = [],
+    ): Promise<void> {
       // No retry: a lost response after delivery would send the text twice.
       // The item stays open on failure, so the user can try again.
+      // Images are project attachment paths, sent after the text the way the
+      // bb composer and `bb thread send --image` send them.
       await bb.sdk.threads.send({
         threadId,
         mode: "auto",
-        input: [{ type: "text", text, mentions: [] }],
+        input: [
+          { type: "text", text, mentions: [] },
+          ...images.map((image) => ({ type: "localImage" as const, path: image.path })),
+        ],
       });
     }
 
@@ -543,21 +566,26 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
      * Reads a card item's interaction. When it is no longer pending, closes
      * the item with "card-settled" and returns it. Otherwise returns null.
      */
-    async function refreshCard(item: Item): Promise<Item | null> {
+    async function refreshCard(item: Item, fromSync = false): Promise<Item | null> {
       if (!item.card) return null;
       let interaction;
+      // Background sync leaves an item to an answer in progress: that answer
+      // closes it, with its own reason and text.
+      const answering = () => fromSync && busyItems.has(item.id);
       try {
         interaction = await bb.sdk.threads.interactions.get({
           threadId: item.threadId,
           interactionId: item.card.interactionId,
         });
       } catch (error) {
+        if (answering()) return null;
         if (error instanceof experimental_BbHttpError && error.status === 404) {
           return closeItem(item.id, "card-settled");
         }
         bb.log.warn(`card ${item.card.interactionId}: read failed: ${errorMessage(error)}`);
         return null;
       }
+      if (answering()) return null;
       if (interaction.status === "pending" || interaction.status === "resolving") return null;
       return closeItem(item.id, "card-settled", resolutionDetail(interaction));
     }
@@ -565,7 +593,8 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
     async function syncCards(threadId?: string): Promise<void> {
       for (const item of store.liveCards(threadId)) {
         if (lifetime.signal.aborted) return;
-        await refreshCard(item);
+        if (busyItems.has(item.id)) continue;
+        await refreshCard(item, true);
       }
     }
 
@@ -840,8 +869,10 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
       answers?: CardAnswer[];
       text?: string;
       acceptRecommendation?: boolean;
+      images?: AnswerImage[];
     }): Promise<Item> {
       const item = liveItem(input.id);
+      const images = input.images ?? [];
 
       if (item.source === "card" && item.card) {
         let response;
@@ -868,7 +899,25 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
           if (settled) return settled;
           throw error;
         }
-        return closeItem(item.id, "answered", describeCardResponse(item.card, response));
+        if (images.length > 0) {
+          // A card response carries no files, so the images follow it. The
+          // card is answered already: a failure here must not reopen it.
+          try {
+            await sendToThread(item.threadId, cardImagesMessage(item), images);
+          } catch (error) {
+            bb.log.warn(`images for ${item.id} not sent: ${errorMessage(error)}`);
+            closeItem(item.id, "answered", `${describeCardResponse(item.card, response)}\n\n(images not sent)`);
+            refuse(
+              "conflict",
+              `The card is answered, but its images were not sent: ${errorMessage(error)}. Paste them in the thread.`,
+            );
+          }
+        }
+        return closeItem(
+          item.id,
+          "answered",
+          withImagesNote(describeCardResponse(item.card, response), images),
+        );
       }
 
       let answer: string | null = null;
@@ -884,9 +933,10 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
         answer = item.options?.[first.option] ?? null;
         if (answer === null) refuse("invalid", `${item.id} has no option ${first.option}`);
       }
-      if (answer === null) refuse("invalid", "give text, an answer, or acceptRecommendation");
-      await sendToThread(item.threadId, answerMessage(item, answer));
-      return closeItem(item.id, "answered", answer);
+      if (answer === null && images.length > 0) answer = "";
+      if (answer === null) refuse("invalid", "give text, an answer, images, or acceptRecommendation");
+      await sendToThread(item.threadId, answerMessage(item, answer), images);
+      return closeItem(item.id, "answered", withImagesNote(answer, images));
     }
 
     async function doneItemUnlocked(id: string, note: string | undefined): Promise<Item> {
