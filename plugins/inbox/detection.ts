@@ -186,7 +186,7 @@ function findQuote(quoted: string | null, reply: string): RegExpExecArray | null
 
 const blockedOnYou = /^\s*(?:[-*]\s+|#{1,6}\s+)?\*{0,2}blocked on you\*{0,2}(?::\*{0,2}\s*(.*)|\s*)$/i;
 const emptyBlocked = /^\s*(?:[-*]\s+|#{1,6}\s+)?\*{0,2}blocked on you\*{0,2}:?\*{0,2}[ \t]*(.*)$/i;
-const nothingBlocked = /^[\s*_]*(?:(?:nothing|none|n\/a)(?![\w'])|[—–-]+\s*$)(?:\s+(?:right now|for now|now|at the moment)\b)?/i;
+const nothingBlocked = /^[\s*_]*(?:(?:nothing|none|n\/a)(?:\s+(?:right now|for now|now|at the moment))?(?=\s*(?:[.!,;:—–-]|$))|[—–-]+\s*$)/i;
 const existingItem = /\(inbox\)|\b(?:decision card|(?:the |open )inbox item)\b|^\s*the card(?:\s+(?:for|about|on|in)\b|[.!]?\s*$)/i;
 const listMarker = /^(?: {0,3})(?:\d+[.)]|[-+*])[ \t]+/;
 

@@ -94,6 +94,16 @@ describe("inbox detection", () => {
     expect(await detect(input)).toMatchObject({ outcome: "no-ask", asks: [] });
   });
 
+  it("keeps an ask that starts with Nothing under Blocked on you", async () => {
+    const reply = "**Blocked on you:** Nothing can proceed until you approve the deployment.";
+    const { detect, fetch, input } = setup(reply);
+    fetch
+      .mockResolvedValueOnce(Response.json({ answers: [predicate("ask", 0.9)] }))
+      .mockResolvedValueOnce(extraction([{ ...ask, excerpt: "Nothing can proceed until you approve the deployment." }]));
+
+    expect((await detect(input)).asks).toHaveLength(1);
+  });
+
   it("keeps a real ask next to an empty Blocked on you section", async () => {
     const decision = "Please tell me which region we should use for the search index.";
     const { detect, fetch, input } = setup("**Blocked on you:** Nothing.\n\n" + decision);
