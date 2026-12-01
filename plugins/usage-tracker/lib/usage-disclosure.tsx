@@ -13,8 +13,9 @@ import {
 } from "./preferences.ts";
 import { providerMark } from "./provider-marks.ts";
 import {
-  mergeLastKnownWindows,
+  mergeLastKnownUsage,
   sidebarWindowPaces,
+  withoutRetiredWindows,
   type SidebarWindowPace,
 } from "./sidebar-usage.ts";
 import {
@@ -92,7 +93,7 @@ function mergeSnapshot(
   return {
     ...current,
     providers: current.providers.map((provider) =>
-      mergeLastKnownWindows(
+      mergeLastKnownUsage(
         provider,
         previous?.providers.find((candidate) => candidate.id === provider.id),
       ),
@@ -340,7 +341,9 @@ function ProviderDetails({ provider }: { provider: ProviderUsage }) {
 
       {multiAccount ? (
         <>
-          {provider.status !== "ok" && provider.message !== null ? (
+          {provider.status !== "ok" &&
+          provider.message !== null &&
+          !accounts.some((account) => account.message === provider.message) ? (
             <p className="usage-disclosure__message" role="status">
               Showing the last update. {provider.message}
             </p>
@@ -460,7 +463,8 @@ export function UsageDisclosure({
         .map((providerId) =>
           snapshot?.providers.find((provider) => provider.id === providerId),
         )
-        .filter((provider): provider is ProviderUsage => provider !== undefined),
+        .filter((provider): provider is ProviderUsage => provider !== undefined)
+        .map(withoutRetiredWindows),
     [enabledProviderIds, snapshot],
   );
   const tabIds: TabId[] = [

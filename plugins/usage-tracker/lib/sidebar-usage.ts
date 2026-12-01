@@ -1,5 +1,6 @@
 import {
   formatUsedPercent,
+  type AccountUsage,
   type ProviderUsage,
   type UsageWindow,
 } from "./usage.ts";
@@ -134,24 +135,72 @@ export function sidebarUsagePrimarySummary(provider: ProviderUsage): string {
   return primary === null ? "—%" : `${formatUsedPercent(primary.usedPercent)}%`;
 }
 
-export function mergeLastKnownWindows(
-  current: ProviderUsage,
-  previous: ProviderUsage | undefined,
-): ProviderUsage {
-  if (current.status === "ok" || previous === undefined) return current;
-
-  // A failed fetch has no accounts. Keep the last accounts on view.
-  const accounts =
-    current.accounts.length === 0 ? (previous.accounts ?? []) : current.accounts;
-  if (previous.windows.length === 0) return { ...current, accounts };
+export function mergeLastKnownWindows<T extends AccountUsage>(
+  current: T,
+  previous: AccountUsage | undefined,
+): T {
+  if (
+    current.status === "ok" ||
+    previous === undefined ||
+    previous.windows.length === 0
+  ) {
+    return current;
+  }
 
   const labels = new Set(current.windows.map((window) => window.label));
   return {
     ...current,
-    accounts,
     windows: [
       ...current.windows,
       ...previous.windows.filter((window) => !labels.has(window.label)),
     ],
+  };
+}
+
+/**
+ * Keep last-known values through errors. A failed request (accounts null)
+ * keeps the last account list; a successful one sets the list, and each
+ * failed account keeps its own last-known windows.
+ */
+export function mergeLastKnownUsage(
+  current: ProviderUsage,
+  previous: ProviderUsage | undefined,
+): ProviderUsage {
+  const merged = mergeLastKnownWindows(current, previous);
+  // Snapshots cached by older versions have no accounts field.
+  const previousAccounts = previous?.accounts ?? null;
+  if (current.accounts === null) {
+    return current.status === "ok"
+      ? merged
+      : { ...merged, accounts: previousAccounts };
+  }
+  return {
+    ...merged,
+    accounts: current.accounts.map((account) =>
+      mergeLastKnownWindows(
+        account,
+        account.accountEmail === null
+          ? undefined
+          : previousAccounts?.find(
+              (candidate) => candidate.accountEmail === account.accountEmail,
+            ),
+      ),
+    ),
+  };
+}
+
+/** Claude has no five-hour window anymore. Hide it, also in cached data. */
+export function withoutRetiredWindows(provider: ProviderUsage): ProviderUsage {
+  if (provider.id !== "claudeCode") return provider;
+  const keep = (windows: UsageWindow[]) =>
+    windows.filter((window) => !isSessionLabel(window.label));
+  return {
+    ...provider,
+    windows: keep(provider.windows),
+    accounts:
+      provider.accounts?.map((account) => ({
+        ...account,
+        windows: keep(account.windows),
+      })) ?? null,
   };
 }

@@ -70,7 +70,7 @@ const providerSchema = z
     name: z.string(),
     ...accountShape,
     resetCreditsAvailable: z.number().int().nonnegative().nullable(),
-    accounts: z.array(z.object(accountShape).strict()),
+    accounts: z.array(z.object(accountShape).strict()).nullable(),
   })
   .strict();
 

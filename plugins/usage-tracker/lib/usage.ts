@@ -71,8 +71,11 @@ export interface ProviderUsage extends AccountUsage {
   id: ProviderId;
   name: string;
   resetCreditsAvailable: number | null;
-  /** Each account, when the source holds more than one. Else empty. */
-  accounts: AccountUsage[];
+  /**
+   * Each account, when the source holds more than one. Empty for one account.
+   * Null when the source has no account list or its request failed.
+   */
+  accounts: AccountUsage[] | null;
 }
 
 export interface UsageSnapshot {
@@ -191,14 +194,16 @@ function normalizeProvider(
   usage: RawProviderUsage,
   resetCreditsAvailable: number | null,
 ): ProviderUsage {
-  const accounts = usage.accounts ?? [];
+  const accounts = usage.accounts;
   return {
     id: definition.id,
     name: definition.name,
     ...normalizeAccount(definition, usage),
     resetCreditsAvailable,
     accounts:
-      accounts.length > 1
+      accounts === undefined
+        ? null
+        : accounts.length > 1
         ? accounts.map((account) => normalizeAccount(definition, account))
         : [],
   };

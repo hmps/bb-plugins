@@ -17,7 +17,9 @@ import {
 } from "../lib/usage.ts";
 import {
   extraSidebarWindows,
+  mergeLastKnownUsage,
   mergeLastKnownWindows,
+  withoutRetiredWindows,
   sidebarUsagePrimarySummary,
   sidebarUsageSummary,
   sidebarUsageWindows,
@@ -160,7 +162,7 @@ test("normalizes not-installed and provider-error states", () => {
     message: "Provider timed out",
     windows: [],
     resetCreditsAvailable: null,
-    accounts: [],
+    accounts: null,
   });
   assert.equal(providerStatusLabel("not_installed"), "Not installed");
   assert.equal(providerStatusLabel("error"), "Unavailable");
@@ -402,9 +404,10 @@ test("normalizes accounts only when there are two or more", () => {
     planLabel: "Max",
     windows: [{ label: "Weekly limit", usedPercent, resetsAt: null }],
   });
+  const host = { id: null, name: null };
   const single = normalizeUsage(
     { claudeCode: { ...account("a@example.com", 10), accounts: [account("a@example.com", 10)] } },
-    { id: null, name: null },
+    host,
   );
   assert.deepEqual(single.providers[1]?.accounts, []);
 
@@ -415,25 +418,98 @@ test("normalizes accounts only when there are two or more", () => {
         accounts: [account("a@example.com", 10), account("b@example.com", 120)],
       },
     },
-    { id: null, name: null },
-  );
-  const accounts = multi.providers[1]?.accounts ?? [];
+    host,
+  ).providers[1];
+  assert.ok(multi);
   assert.deepEqual(
-    accounts.map((entry) => [entry.accountEmail, entry.windows[0]?.barPercent]),
+    multi.accounts?.map((entry) => [entry.accountEmail, entry.windows[0]?.barPercent]),
     [
       ["a@example.com", 10],
       ["b@example.com", 100],
     ],
   );
 
-  // A failed fetch keeps the last accounts on view.
+  // A failed request keeps the last accounts on view.
   const failed = normalizeUsage(
     { claudeCode: { status: "error", message: "CLIProxyAPI is unreachable." } },
-    { id: null, name: null },
+    host,
   ).providers[1];
   assert.ok(failed);
-  assert.equal(
-    mergeLastKnownWindows(failed, multi.providers[1]).accounts.length,
-    2,
+  assert.equal(failed.accounts, null);
+  assert.equal(mergeLastKnownUsage(failed, multi).accounts?.length, 2);
+
+  // A successful answer sets the list, even when no account is enabled.
+  const none = normalizeUsage(
+    {
+      claudeCode: {
+        status: "error",
+        message: "The CLIProxyAPI credential for this provider is disabled.",
+        accounts: [],
+      },
+    },
+    host,
+  ).providers[1];
+  assert.ok(none);
+  assert.deepEqual(mergeLastKnownUsage(none, multi).accounts, []);
+
+  // A failed account keeps its own last-known windows.
+  const partial = normalizeUsage(
+    {
+      claudeCode: {
+        ...account("a@example.com", 20),
+        accounts: [
+          account("a@example.com", 20),
+          { status: "error", message: "token expired", accountEmail: "b@example.com" },
+        ],
+      },
+    },
+    host,
+  ).providers[1];
+  assert.ok(partial);
+  assert.deepEqual(
+    mergeLastKnownUsage(partial, multi).accounts?.map((entry) => [
+      entry.status,
+      entry.windows[0]?.usedPercent,
+    ]),
+    [
+      ["ok", 20],
+      ["error", 120],
+    ],
   );
+});
+
+test("Claude hides 5-hour rows, also from cached data; Codex keeps them", () => {
+  const window = (label: string) => ({
+    label,
+    usedPercent: 5,
+    barPercent: 5,
+    resetsAt: null,
+    cost: null,
+  });
+  const base = {
+    status: "ok" as const,
+    accountEmail: null,
+    planLabel: null,
+    message: null,
+    windows: [window("5-hour limit"), window("Weekly limit")],
+    resetCreditsAvailable: null,
+  };
+  const claude = withoutRetiredWindows({
+    ...base,
+    id: "claudeCode",
+    name: "Claude Code",
+    accounts: [{ ...base, accountEmail: "a@example.com" }],
+  });
+  assert.deepEqual(claude.windows.map((entry) => entry.label), ["Weekly limit"]);
+  assert.deepEqual(
+    claude.accounts?.[0]?.windows.map((entry) => entry.label),
+    ["Weekly limit"],
+  );
+  const codex = withoutRetiredWindows({
+    ...base,
+    id: "codex",
+    name: "Codex",
+    accounts: null,
+  });
+  assert.equal(codex.windows.length, 2);
 });

@@ -251,8 +251,8 @@ function credentialUsage(credential: CliproxyCredential): RawProviderUsage {
 
 /**
  * Map the enabled credentials of a provider to BB's raw usage shape. The
- * first one is the provider's own reading. With more than one, `accounts`
- * holds a reading for each.
+ * first healthy one is the provider's own reading. `accounts` holds a reading
+ * for each, so the panel knows the proxy answered.
  */
 export function toRawUsage(
   credentials: readonly CliproxyCredential[],
@@ -260,20 +260,20 @@ export function toRawUsage(
 ): RawProviderUsage {
   const matching = credentials.filter((credential) => credential.provider === provider);
   const enabled = matching.filter((candidate) => !candidate.disabled);
-  const [first] = enabled;
-  if (first === undefined) {
+  const accounts = enabled.map(credentialUsage);
+  const primary =
+    accounts.find((account) => account.status === "ok") ?? accounts[0];
+  if (primary === undefined) {
     return {
       status: "error",
       message:
         matching.length === 0
           ? "CLIProxyAPI has no credential for this provider."
           : "The CLIProxyAPI credential for this provider is disabled.",
+      accounts,
     };
   }
-  const usage = credentialUsage(first);
-  return enabled.length > 1
-    ? { ...usage, accounts: enabled.map(credentialUsage) }
-    : usage;
+  return { ...primary, accounts };
 }
 
 export type FetchLike = (

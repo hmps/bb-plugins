@@ -200,24 +200,24 @@ test("Claude shows no 5-hour row, even when the proxy reports one", () => {
   );
 });
 
-test("one Claude account gives no accounts list", () => {
+test("one Claude account gives a one-entry accounts list", () => {
   const credentials = parseAuthFiles({ files: [claudeFile("a@example.com", "0.3")] }, NOW);
   const usage = toRawUsage(credentials, "claude");
   assert.equal(usage.status, "ok");
-  assert.equal(usage.accounts, undefined);
+  assert.equal(usage.accounts?.length, 1);
 });
 
 test("every enabled Claude account gets its own reading", () => {
   const credentials = parseAuthFiles(
     {
       files: [
-        claudeFile("a@example.com", "0.3"),
-        authFiles().files[1],
-        claudeFile("b@example.com", "0.6"),
         claudeFile("c@example.com", "0.9", {
           status: "error",
           status_message: "token expired",
         }),
+        claudeFile("a@example.com", "0.3"),
+        authFiles().files[1],
+        claudeFile("b@example.com", "0.6"),
         claudeFile("d@example.com", "0.1", { disabled: true }),
       ],
     },
@@ -225,6 +225,7 @@ test("every enabled Claude account gets its own reading", () => {
   );
   const usage = toRawUsage(credentials, "claude");
   assert.equal(usage.status, "ok");
+  // The first healthy account is the provider's own reading.
   assert.equal(usage.status === "ok" ? usage.accountEmail : null, "a@example.com");
   assert.deepEqual(
     usage.accounts?.map((account) => [
@@ -239,11 +240,10 @@ test("every enabled Claude account gets its own reading", () => {
           : null,
     ]),
     [
+      ["error", "c@example.com", "token expired"],
       ["ok", "a@example.com", [["Weekly limit", 30]]],
       ["ok", "b@example.com", [["Weekly limit", 60]]],
-      ["error", "c@example.com", "token expired"],
     ],
   );
-  // Codex keeps its single-account behavior.
-  assert.equal(toRawUsage(credentials, "codex").accounts, undefined);
+  assert.equal(toRawUsage(credentials, "codex").accounts?.length, 1);
 });
