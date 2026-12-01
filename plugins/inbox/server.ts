@@ -36,6 +36,7 @@ import {
   PUSH_METHOD,
   PUSH_PLUGIN_ID,
   TOOL_NAME,
+  INBOX_ELIGIBILITY_RULES,
   askInputSchema,
   itemKindSchema,
   rpcContract,
@@ -76,10 +77,12 @@ const KIND_LABEL: Record<ItemKind, string> = {
 };
 
 export const TOOL_DESCRIPTION =
-  "Put a question, approval, or task in the user's inbox. Write for someone who has not read the thread. Name the real things. Avoid references like \"option 1\", \"the fix above\", or \"it\". Give each option as its full text. Pass a stable key for the action and target. Reuse the key across threads and rewordings in the same project. Read the result: an open match gives its existing item id and source thread, and an answered match gives the saved answer. Use that result and do not ask the user again.";
+  "Put a question, approval, or task that needs the user's action in their inbox. " + INBOX_ELIGIBILITY_RULES +
+  " Write for someone who has not read the thread. Name the real things. Avoid references like \"option 1\", \"the fix above\", or \"it\". Give each option as its full text. Pass a stable key for the action and target. Reuse the key across threads and rewordings in the same project. Read the result: an open match gives its existing item id and source thread, and an answered match gives the saved answer. Use that result and do not ask the user again.";
 
 export const INSTRUCTIONS = `Every ask to the user goes through a decision card (\`request_decisions\`) or \`${TOOL_NAME}\`. The user works from an inbox, not from each thread.
 - Use \`${TOOL_NAME}\` for approvals (kind "approve"), things the user must do themselves (kind "do"), and decisions that do not fit a card (kind "decide").
+- ${INBOX_ELIGIBILITY_RULES}
 - Write the question and \`context\` for someone who has not read the thread. Resolve every reference ("option 1", "the fix above", "it") to what it means. The context says what is asked, what each option does, and what happens on yes.
 - Give each option as its full text, not a number or a reference. Give a \`recommendation\` when you have one.
 - Pass a stable \`key\` based on the action and target, such as deploy-user:server-1. Reuse it for that question across threads and rewordings in the project.

@@ -24,6 +24,10 @@ export const DECISIONS_RENDERER_ID = "decisions";
 export const PUSH_PLUGIN_ID = "push-notifications";
 export const PUSH_METHOD = "notifications.send";
 export const TOOL_NAME = "inbox_ask";
+export const INBOX_ELIGIBILITY_RULES = [
+  "Skip messages that only remind the user about a known action, inbox item, or decision card.",
+  "Skip follow-up steps that belong to an owner command the user already runs. Put those steps in the same command or in chat.",
+].join(" ");
 export const DEFAULT_DETECTION_MODEL = "gpt-6-luna";
 
 /** Field limits, shared by the tool, the CLI, and the RPC boundary. */

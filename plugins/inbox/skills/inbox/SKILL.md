@@ -27,6 +27,8 @@ Every ask to the user goes through a decision card or `inbox_ask`.
 - Use a decision card for choices between options.
 - Use `inbox_ask` for approvals (`kind: "approve"`), things the user must do
   (`kind: "do"`), and decisions that do not fit a card (`kind: "decide"`).
+- Keep reminders in chat. Put follow-up steps for an owner command the user
+  already runs in the same command or in chat.
 - The user reads the item in the inbox, away from your thread. Write the
   `question` and `context` for someone who has not read the thread. Resolve
   every reference ("option 1", "the fix above", "it") to what it means.
