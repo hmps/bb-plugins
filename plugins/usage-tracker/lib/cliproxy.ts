@@ -106,7 +106,7 @@ function claudeWeekly(
   return { usedPercent: utilization * 100, reset };
 }
 
-/** Present only for accounts whose plan has a five-hour window. */
+/** Read usage for an active five-hour window. */
 function claudeFiveHour(
   signals: Record<string, unknown> | null,
   now: Date,
@@ -125,14 +125,14 @@ function claudeWindows(
 ): RawUsageWindow[] {
   const signals = record(record(file.quota)?.signals);
   const windows: RawUsageWindow[] = [];
-  // Some plans have a five-hour window and some do not. Show it only when
-  // the proxy reports it for this account.
+  // The proxy weights Max 5x at 1 and Max 20x at 4. Other weights need a live reading.
+  const weight = num(file.weight);
   const fiveHour = claudeFiveHour(signals, now);
-  if (fiveHour !== null) {
+  if (weight !== 4 && (weight === 1 || fiveHour !== null)) {
     windows.push({
       label: "5-hour limit",
-      usedPercent: fiveHour.usedPercent,
-      resetsAt: epochToIso(fiveHour.reset),
+      usedPercent: fiveHour?.usedPercent ?? 0,
+      resetsAt: epochToIso(fiveHour?.reset ?? null),
     });
   }
   const weekly = claudeWeekly(signals, now);
