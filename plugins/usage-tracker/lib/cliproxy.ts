@@ -15,7 +15,10 @@ export interface CliproxyRequestBucket {
 }
 
 export interface CliproxyCredential {
+  /** Stable proxy identity of the credential. Never shown. */
+  id: string;
   provider: string;
+  /** Display label. Never an API key. */
   account: string;
   status: string;
   statusMessage: string;
@@ -183,6 +186,16 @@ function planLabel(file: Record<string, unknown>): string | null {
   return plan === "" ? null : plan.charAt(0).toUpperCase() + plan.slice(1);
 }
 
+/**
+ * A display label for a credential. For an API-key credential the proxy puts
+ * the key itself in `account`, so that field is used for OAuth only.
+ */
+function accountLabel(file: Record<string, unknown>): string {
+  if (str(file.email) !== "") return str(file.email);
+  if (str(file.account_type) === "api_key") return str(file.label) || "API key";
+  return str(file.account) || str(file.label) || str(file.name);
+}
+
 /** Read the `files` list of `GET /v0/management/auth-files`. */
 export function parseAuthFiles(
   body: unknown,
@@ -209,8 +222,8 @@ export function parseAuthFiles(
     return [
       {
         provider,
-        account:
-          str(file.account) || str(file.email) || str(file.label) || str(file.name),
+        id: str(file.id) || str(file.name),
+        account: accountLabel(file),
         status: str(file.status),
         statusMessage: str(file.status_message),
         disabled: file.disabled === true,
@@ -237,12 +250,14 @@ function credentialUsage(credential: CliproxyCredential): RawProviderUsage {
       message:
         credential.statusMessage ||
         `The CLIProxyAPI credential is ${credential.status}.`,
+      accountId: credential.id || null,
       accountEmail: credential.account || null,
       planLabel: credential.planLabel,
     };
   }
   return {
     status: "ok",
+    accountId: credential.id || null,
     accountEmail: credential.account || null,
     planLabel: credential.planLabel,
     windows: credential.windows,

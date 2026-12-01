@@ -16,6 +16,7 @@ import {
 
 const credentialSchema = z
   .object({
+    id: z.string(),
     provider: z.string(),
     account: z.string(),
     status: z.string(),
@@ -58,6 +59,7 @@ const accountShape = {
     "expired",
     "error",
   ]),
+  accountId: z.string().nullable(),
   accountEmail: z.string().nullable(),
   planLabel: z.string().nullable(),
   message: z.string().nullable(),

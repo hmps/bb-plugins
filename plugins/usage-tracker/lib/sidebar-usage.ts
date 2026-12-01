@@ -158,35 +158,40 @@ export function mergeLastKnownWindows<T extends AccountUsage>(
 }
 
 /**
- * Keep last-known values through errors. A failed request (accounts null)
- * keeps the last account list; a successful one sets the list, and each
- * failed account keeps its own last-known windows.
+ * Keep last-known values through errors. When the source request failed
+ * (accounts null), keep the last account list. When the source answered,
+ * its account list stands, and each failed account keeps its own last-known
+ * windows, matched by account id.
  */
 export function mergeLastKnownUsage(
   current: ProviderUsage,
   previous: ProviderUsage | undefined,
 ): ProviderUsage {
-  const merged = mergeLastKnownWindows(current, previous);
   // Snapshots cached by older versions have no accounts field.
   const previousAccounts = previous?.accounts ?? null;
   if (current.accounts === null) {
+    const merged = mergeLastKnownWindows(current, previous);
     return current.status === "ok"
       ? merged
       : { ...merged, accounts: previousAccounts };
   }
-  return {
-    ...merged,
-    accounts: current.accounts.map((account) =>
-      mergeLastKnownWindows(
-        account,
-        account.accountEmail === null
-          ? undefined
-          : previousAccounts?.find(
-              (candidate) => candidate.accountEmail === account.accountEmail,
-            ),
-      ),
+  const accounts = current.accounts.map((account) =>
+    mergeLastKnownWindows(
+      account,
+      account.accountId === null
+        ? undefined
+        : previousAccounts?.find(
+            (candidate) => candidate.accountId === account.accountId,
+          ),
     ),
-  };
+  );
+  const primary = accounts.find(
+    (account) =>
+      account.accountId !== null && account.accountId === current.accountId,
+  );
+  return primary === undefined
+    ? { ...current, accounts }
+    : { ...current, ...primary, accounts };
 }
 
 /** Claude has no five-hour window anymore. Hide it, also in cached data. */

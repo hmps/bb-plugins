@@ -157,6 +157,7 @@ test("normalizes not-installed and provider-error states", () => {
     id: "claudeCode",
     name: "Claude Code",
     status: "error",
+    accountId: null,
     accountEmail: "account@example.com",
     planLabel: "Max",
     message: "Provider timed out",
@@ -397,83 +398,91 @@ test("extraSidebarWindows returns model-scoped windows beyond session and weekly
   assert.equal(extraSidebarWindows(provider)[0]?.label, "Fable");
 });
 
-test("normalizes accounts only when there are two or more", () => {
-  const account = (accountEmail: string, usedPercent: number) => ({
+function proxyAccount(accountId: string, usedPercent: number) {
+  return {
     status: "ok" as const,
-    accountEmail,
+    accountId,
+    accountEmail: "same@example.com",
     planLabel: "Max",
     windows: [{ label: "Weekly limit", usedPercent, resetsAt: null }],
-  });
-  const host = { id: null, name: null };
-  const single = normalizeUsage(
-    { claudeCode: { ...account("a@example.com", 10), accounts: [account("a@example.com", 10)] } },
-    host,
-  );
-  assert.deepEqual(single.providers[1]?.accounts, []);
+  };
+}
 
-  const multi = normalizeUsage(
-    {
-      claudeCode: {
-        ...account("a@example.com", 10),
-        accounts: [account("a@example.com", 10), account("b@example.com", 120)],
-      },
-    },
-    host,
+function proxyFailure(accountId: string) {
+  return {
+    status: "error" as const,
+    message: "token expired",
+    accountId,
+    accountEmail: "same@example.com",
+  };
+}
+
+function proxyClaude(response: RawUsageResponse["claudeCode"]) {
+  const provider = normalizeUsage(
+    { claudeCode: response },
+    { id: null, name: "CLIProxyAPI" },
   ).providers[1];
-  assert.ok(multi);
+  assert.ok(provider);
+  return provider;
+}
+
+const twoAccounts = () =>
+  proxyClaude({
+    ...proxyAccount("a", 10),
+    accounts: [proxyAccount("a", 10), proxyAccount("b", 120)],
+  });
+
+test("normalizes every proxy account and clamps its bars", () => {
   assert.deepEqual(
-    multi.accounts?.map((entry) => [entry.accountEmail, entry.windows[0]?.barPercent]),
+    twoAccounts().accounts?.map((entry) => [entry.accountId, entry.windows[0]?.barPercent]),
     [
-      ["a@example.com", 10],
-      ["b@example.com", 100],
+      ["a", 10],
+      ["b", 100],
     ],
   );
+});
 
-  // A failed request keeps the last accounts on view.
-  const failed = normalizeUsage(
-    { claudeCode: { status: "error", message: "CLIProxyAPI is unreachable." } },
-    host,
-  ).providers[1];
-  assert.ok(failed);
+test("a failed proxy request keeps the last accounts", () => {
+  const failed = proxyClaude({ status: "error", message: "CLIProxyAPI is unreachable." });
   assert.equal(failed.accounts, null);
-  assert.equal(mergeLastKnownUsage(failed, multi).accounts?.length, 2);
+  const merged = mergeLastKnownUsage(failed, twoAccounts());
+  assert.equal(merged.accounts?.length, 2);
+  assert.equal(merged.windows[0]?.usedPercent, 10);
+});
 
-  // A successful answer sets the list, even when no account is enabled.
-  const none = normalizeUsage(
-    {
-      claudeCode: {
-        status: "error",
-        message: "The CLIProxyAPI credential for this provider is disabled.",
-        accounts: [],
-      },
-    },
-    host,
-  ).providers[1];
-  assert.ok(none);
-  assert.deepEqual(mergeLastKnownUsage(none, multi).accounts, []);
+test("a proxy answer with no enabled account clears old rows", () => {
+  const none = proxyClaude({
+    status: "error",
+    message: "The CLIProxyAPI credential for this provider is disabled.",
+    accounts: [],
+  });
+  const merged = mergeLastKnownUsage(none, twoAccounts());
+  assert.deepEqual(merged.accounts, []);
+  assert.deepEqual(merged.windows, []);
+});
 
-  // A failed account keeps its own last-known windows.
-  const partial = normalizeUsage(
-    {
-      claudeCode: {
-        ...account("a@example.com", 20),
-        accounts: [
-          account("a@example.com", 20),
-          { status: "error", message: "token expired", accountEmail: "b@example.com" },
-        ],
-      },
-    },
-    host,
-  ).providers[1];
-  assert.ok(partial);
+test("failed accounts keep their own rows, matched by id not email", () => {
+  // Both accounts share an email; only "b" is left, and it fails.
+  const onlyB = proxyClaude({ ...proxyFailure("b"), accounts: [proxyFailure("b")] });
+  const merged = mergeLastKnownUsage(onlyB, twoAccounts());
+  assert.equal(merged.windows[0]?.usedPercent, 120);
+  assert.equal(merged.accounts?.[0]?.windows[0]?.usedPercent, 120);
+
+  // "b" was alone; "c" joins while "b" fails.
+  const previous = proxyClaude({ ...proxyAccount("b", 40), accounts: [proxyAccount("b", 40)] });
+  const joined = proxyClaude({
+    ...proxyAccount("c", 5),
+    accounts: [proxyFailure("b"), proxyAccount("c", 5)],
+  });
   assert.deepEqual(
-    mergeLastKnownUsage(partial, multi).accounts?.map((entry) => [
+    mergeLastKnownUsage(joined, previous).accounts?.map((entry) => [
+      entry.accountId,
       entry.status,
       entry.windows[0]?.usedPercent,
     ]),
     [
-      ["ok", 20],
-      ["error", 120],
+      ["b", "error", 40],
+      ["c", "ok", 5],
     ],
   );
 });
@@ -488,6 +497,7 @@ test("Claude hides 5-hour rows, also from cached data; Codex keeps them", () => 
   });
   const base = {
     status: "ok" as const,
+    accountId: null,
     accountEmail: null,
     planLabel: null,
     message: null,

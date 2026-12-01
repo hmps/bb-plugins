@@ -185,6 +185,7 @@ function claudeProvider(): ProviderUsage {
     id: "claudeCode",
     name: "Claude Code",
     status: "ok",
+    accountId: null,
     accountEmail: null,
     planLabel: null,
     message: null,

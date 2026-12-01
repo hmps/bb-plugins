@@ -42,6 +42,7 @@ interface PreferencesResult {
 }
 
 interface CliproxyCredentialView {
+  id: string;
   provider: string;
   account: string;
   status: string;
@@ -86,10 +87,20 @@ function cacheSnapshot(snapshot: UsageSnapshot): void {
   }
 }
 
+const CLIPROXY_HOST_NAME = "CLIProxyAPI";
+
 function mergeSnapshot(
   current: UsageSnapshot,
   previous: UsageSnapshot | null,
 ): UsageSnapshot {
+  // Never mix readings from BB and from CLIProxyAPI.
+  if (
+    previous !== null &&
+    (current.host.name === CLIPROXY_HOST_NAME) !==
+      (previous.host.name === CLIPROXY_HOST_NAME)
+  ) {
+    return current;
+  }
   return {
     ...current,
     providers: current.providers.map((provider) =>
@@ -211,7 +222,7 @@ function CliproxyDetails({ overview }: { overview: CliproxyOverview | null }) {
         <div className="usage-disclosure__windows">
           {overview.credentials.map((credential) => (
             <div
-              key={`${credential.provider}:${credential.account}`}
+              key={credential.id || `${credential.provider}:${credential.account}`}
               className="usage-disclosure__credential"
               data-inactive={
                 credential.disabled || credential.status !== "active"
@@ -350,7 +361,7 @@ function ProviderDetails({ provider }: { provider: ProviderUsage }) {
           ) : null}
           {accounts.map((account, index) => (
             <section
-              key={account.accountEmail ?? index}
+              key={account.accountId ?? account.accountEmail ?? index}
               className="usage-disclosure__account"
               aria-label={account.accountEmail ?? `Account ${index + 1}`}
             >

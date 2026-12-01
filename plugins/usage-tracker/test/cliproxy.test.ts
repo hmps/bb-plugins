@@ -179,6 +179,7 @@ test("Fable shows as 0% with no reset when its window has passed", () => {
 function claudeFile(account: string, weekly: string, extra: Record<string, unknown> = {}) {
   return {
     provider: "claude",
+    name: `claude-${account}.json`,
     account,
     status: "active",
     quota: {
@@ -191,6 +192,25 @@ function claudeFile(account: string, weekly: string, extra: Record<string, unkno
     ...extra,
   };
 }
+
+test("an API-key credential never shows its key as the label", () => {
+  const [credential] = parseAuthFiles(
+    {
+      files: [
+        {
+          provider: "claude",
+          name: "claude-api-key-1",
+          account_type: "api_key",
+          account: "sk-dummy-not-a-real-key",
+          status: "active",
+        },
+      ],
+    },
+    NOW,
+  );
+  assert.equal(credential?.account, "API key");
+  assert.equal(credential?.id, "claude-api-key-1");
+});
 
 test("Claude shows no 5-hour row, even when the proxy reports one", () => {
   const [claude] = parseAuthFiles({ files: [claudeFile("a@example.com", "0.3")] }, NOW);

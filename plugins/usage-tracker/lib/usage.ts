@@ -39,7 +39,9 @@ export type RawProviderUsage = (
       accountEmail?: string | null;
     }
 ) & {
-  /** One entry per account when a source holds more than one account. */
+  /** Stable source identity of the account, for matching cached readings. */
+  accountId?: string | null;
+  /** One entry per account, when the source has an account list. */
   accounts?: RawProviderUsage[];
 };
 
@@ -61,6 +63,7 @@ export interface UsageWindow {
 
 export interface AccountUsage {
   status: ProviderStatus;
+  accountId: string | null;
   accountEmail: string | null;
   planLabel: string | null;
   message: string | null;
@@ -72,8 +75,8 @@ export interface ProviderUsage extends AccountUsage {
   name: string;
   resetCreditsAvailable: number | null;
   /**
-   * Each account, when the source holds more than one. Empty for one account.
-   * Null when the source has no account list or its request failed.
+   * Each account of the source. Null when the source has no account list or
+   * its request failed. The panel shows blocks for two or more.
    */
   accounts: AccountUsage[] | null;
 }
@@ -155,6 +158,7 @@ function normalizeAccount(
   if (usage.status !== "ok") {
     return {
       status: usage.status,
+      accountId: usage.accountId ?? null,
       accountEmail: usage.status === "error" ? (usage.accountEmail ?? null) : null,
       planLabel: usage.status === "error" ? (usage.planLabel ?? null) : null,
       message: statusMessage(definition, usage),
@@ -164,6 +168,7 @@ function normalizeAccount(
 
   return {
     status: "ok",
+    accountId: usage.accountId ?? null,
     accountEmail: usage.accountEmail,
     planLabel: usage.planLabel,
     message: null,
@@ -203,9 +208,7 @@ function normalizeProvider(
     accounts:
       accounts === undefined
         ? null
-        : accounts.length > 1
-        ? accounts.map((account) => normalizeAccount(definition, account))
-        : [],
+        : accounts.map((account) => normalizeAccount(definition, account)),
   };
 }
 
