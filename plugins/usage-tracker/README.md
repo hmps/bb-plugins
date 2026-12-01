@@ -64,8 +64,8 @@ settings. A CLIProxyAPI tab then shows each credential and its recent requests.
 Set **Usage source** to CLIProxyAPI to take the Claude and Codex quotas from
 the proxy. When CLIProxyAPI holds more than one enabled
 account for a provider, the card shows one block for each account, labelled
-by its account email. Claude shows the weekly limit and model-scoped weekly
-limits; it has no five-hour window.
+by its account email. Each Claude account shows the 5-hour limit when its
+plan has one, the weekly limit, and model-scoped weekly limits.
 
 ## Use
 
