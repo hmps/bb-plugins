@@ -18,8 +18,9 @@ All notable changes to Usage Tracker are documented here.
 
 ### Changed
 
-- Claude from CLIProxyAPI no longer shows a 5-hour limit row. Claude has no
-  five-hour window anymore, so stale 5h signals are ignored.
+- Each Claude account from CLIProxyAPI shows exactly the windows that the
+  proxy reports for it. An account with a five-hour window shows a 5-hour
+  limit row; an account without one shows none.
 
 - The sidebar now uses BB's native icon-only disclosure, provider tabs, and
   stacked usage rows.

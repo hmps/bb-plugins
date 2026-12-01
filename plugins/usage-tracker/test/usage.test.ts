@@ -19,7 +19,6 @@ import {
   extraSidebarWindows,
   mergeLastKnownUsage,
   mergeLastKnownWindows,
-  withoutRetiredWindows,
   sidebarUsagePrimarySummary,
   sidebarUsageSummary,
   sidebarUsageWindows,
@@ -485,41 +484,4 @@ test("failed accounts keep their own rows, matched by id not email", () => {
       ["c", "ok", 5],
     ],
   );
-});
-
-test("Claude hides 5-hour rows, also from cached data; Codex keeps them", () => {
-  const window = (label: string) => ({
-    label,
-    usedPercent: 5,
-    barPercent: 5,
-    resetsAt: null,
-    cost: null,
-  });
-  const base = {
-    status: "ok" as const,
-    accountId: null,
-    accountEmail: null,
-    planLabel: null,
-    message: null,
-    windows: [window("5-hour limit"), window("Weekly limit")],
-    resetCreditsAvailable: null,
-  };
-  const claude = withoutRetiredWindows({
-    ...base,
-    id: "claudeCode",
-    name: "Claude Code",
-    accounts: [{ ...base, accountEmail: "a@example.com" }],
-  });
-  assert.deepEqual(claude.windows.map((entry) => entry.label), ["Weekly limit"]);
-  assert.deepEqual(
-    claude.accounts?.[0]?.windows.map((entry) => entry.label),
-    ["Weekly limit"],
-  );
-  const codex = withoutRetiredWindows({
-    ...base,
-    id: "codex",
-    name: "Codex",
-    accounts: null,
-  });
-  assert.equal(codex.windows.length, 2);
 });

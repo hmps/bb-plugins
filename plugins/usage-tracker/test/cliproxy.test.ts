@@ -8,6 +8,8 @@ import {
   resetCliproxyState,
   toRawUsage,
 } from "../lib/cliproxy.ts";
+import { sidebarUsageWindows } from "../lib/sidebar-usage.ts";
+import { normalizeUsage } from "../lib/usage.ts";
 
 const NOW = new Date("2026-11-12T19:00:00Z");
 const nowSeconds = NOW.getTime() / 1000;
@@ -176,7 +178,12 @@ test("Fable shows as 0% with no reset when its window has passed", () => {
   );
 });
 
-function claudeFile(account: string, weekly: string, extra: Record<string, unknown> = {}) {
+function claudeFile(
+  account: string,
+  weekly: string,
+  extra: Record<string, unknown> = {},
+  fiveHour: string | null = null,
+) {
   return {
     provider: "claude",
     name: `claude-${account}.json`,
@@ -185,8 +192,12 @@ function claudeFile(account: string, weekly: string, extra: Record<string, unkno
     quota: {
       signals: {
         ...claudeSignals(weekly, FUTURE),
-        "Anthropic-Ratelimit-Unified-5h-Utilization": "0.4",
-        "Anthropic-Ratelimit-Unified-5h-Reset": String(nowSeconds + 3_600),
+        ...(fiveHour === null
+          ? {}
+          : {
+              "Anthropic-Ratelimit-Unified-5h-Utilization": fiveHour,
+              "Anthropic-Ratelimit-Unified-5h-Reset": String(nowSeconds + 3_600),
+            }),
       },
     },
     ...extra,
@@ -212,12 +223,36 @@ test("an API-key credential never shows its key as the label", () => {
   assert.equal(credential?.id, "claude-api-key-1");
 });
 
-test("Claude shows no 5-hour row, even when the proxy reports one", () => {
-  const [claude] = parseAuthFiles({ files: [claudeFile("a@example.com", "0.3")] }, NOW);
-  assert.deepEqual(
-    claude?.windows.map((window) => window.label),
-    ["Weekly limit"],
+test("each Claude account shows the 5-hour row only when the proxy reports it", () => {
+  const credentials = parseAuthFiles(
+    {
+      files: [
+        claudeFile("five@example.com", "0.01", {}, "0.11"),
+        claudeFile("twenty@example.com", "0.71"),
+      ],
+    },
+    NOW,
   );
+  const usage = toRawUsage(credentials, "claude");
+  const panel = normalizeUsage({ claudeCode: usage }, { id: null, name: "CLIProxyAPI" })
+    .providers.find((provider) => provider.id === "claudeCode");
+  assert.deepEqual(
+    panel?.accounts?.map((account) => {
+      const rows = sidebarUsageWindows(account);
+      return [account.accountEmail, rows.session?.usedPercent ?? null, rows.weekly?.usedPercent];
+    }),
+    [
+      ["five@example.com", 11, 1],
+      ["twenty@example.com", null, 71],
+    ],
+  );
+});
+
+test("a past 5-hour reset hides the row", () => {
+  const file = claudeFile("five@example.com", "0.01", {}, "0.11");
+  file.quota.signals["Anthropic-Ratelimit-Unified-5h-Reset"] = PAST;
+  const [claude] = parseAuthFiles({ files: [file] }, NOW);
+  assert.deepEqual(claude?.windows.map((window) => window.label), ["Weekly limit"]);
 });
 
 test("one Claude account gives a one-entry accounts list", () => {
