@@ -2,7 +2,15 @@
 
 All notable changes to Usage Tracker are documented here.
 
-## Unreleased
+## 1.2.2 - 2026-12-01
+
+### Fixed
+
+- CLIProxyAPI shows the Claude Max 5x 5-hour row at 0% after reset or when idle.
+  The row has no reset time until the proxy reports an active window.
+- Claude Max 20x omits the 5-hour row.
+
+## 1.2.1
 
 ### Added
 

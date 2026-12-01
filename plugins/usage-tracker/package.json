@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-usage-tracker",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": "Native-style Codex and Claude usage guidance in bb's sidebar footer, with Codex resets and Fable quotas.",
   "license": "MIT",
   "author": "Mateo Cerquetella",

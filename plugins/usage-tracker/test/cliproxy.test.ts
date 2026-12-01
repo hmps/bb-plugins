@@ -223,12 +223,13 @@ test("an API-key credential never shows its key as the label", () => {
   assert.equal(credential?.id, "claude-api-key-1");
 });
 
-test("each Claude account shows the 5-hour row only when the proxy reports it", () => {
+test("Claude shows active and idle Max 5x windows and omits the Max 20x window", () => {
   const credentials = parseAuthFiles(
     {
       files: [
-        claudeFile("five@example.com", "0.01", {}, "0.11"),
-        claudeFile("twenty@example.com", "0.71"),
+        claudeFile("active-5x", "0.01", { weight: 1 }, "0.11"),
+        claudeFile("idle-5x", "0.02", { weight: 1 }),
+        claudeFile("max-20x", "0.71", { weight: 4 }, "0.11"),
       ],
     },
     NOW,
@@ -239,20 +240,30 @@ test("each Claude account shows the 5-hour row only when the proxy reports it", 
   assert.deepEqual(
     panel?.accounts?.map((account) => {
       const rows = sidebarUsageWindows(account);
-      return [account.accountEmail, rows.session?.usedPercent ?? null, rows.weekly?.usedPercent];
+      return [
+        account.accountId,
+        rows.session?.usedPercent ?? null,
+        rows.session?.resetsAt ?? null,
+        rows.weekly?.usedPercent,
+      ];
     }),
     [
-      ["five@example.com", 11, 1],
-      ["twenty@example.com", null, 71],
+      ["claude-active-5x.json", 11, new Date((nowSeconds + 3_600) * 1000).toISOString(), 1],
+      ["claude-idle-5x.json", 0, null, 2],
+      ["claude-max-20x.json", null, null, 71],
     ],
   );
 });
 
-test("a past 5-hour reset hides the row", () => {
-  const file = claudeFile("five@example.com", "0.01", {}, "0.11");
+test("a past 5-hour reset clears Max 5x usage and its reset time", () => {
+  const file = claudeFile("reset-5x", "0.01", { weight: 1 }, "0.11");
   file.quota.signals["Anthropic-Ratelimit-Unified-5h-Reset"] = PAST;
   const [claude] = parseAuthFiles({ files: [file] }, NOW);
-  assert.deepEqual(claude?.windows.map((window) => window.label), ["Weekly limit"]);
+  assert.deepEqual(claude?.windows[0], {
+    label: "5-hour limit",
+    usedPercent: 0,
+    resetsAt: null,
+  });
 });
 
 test("one Claude account gives a one-entry accounts list", () => {
