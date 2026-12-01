@@ -18,6 +18,7 @@ import {
 type Db = Database.Database;
 
 export const DETECTION_LOG_KEEP = 2000;
+const ANSWER_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS items (
@@ -48,7 +49,8 @@ const SCHEMA = [
      close_reason TEXT,
      answer TEXT,
      message_seq INTEGER,
-     excerpt TEXT
+     excerpt TEXT,
+     ask_key TEXT
    )`,
   `CREATE INDEX IF NOT EXISTS items_thread ON items (thread_id, status)`,
   `CREATE INDEX IF NOT EXISTS items_status ON items (status, last_asked_at)`,
@@ -76,6 +78,9 @@ export function initStore(db: Db): void {
   const columns = db.prepare(`PRAGMA table_info(items)`).all() as { name: string }[];
   if (!columns.some(({ name }) => name === "excerpt")) {
     db.exec(`ALTER TABLE items ADD COLUMN excerpt TEXT`);
+  }
+  if (!columns.some(({ name }) => name === "ask_key")) {
+    db.exec(`ALTER TABLE items ADD COLUMN ask_key TEXT`);
   }
 }
 
@@ -186,6 +191,7 @@ export interface ThreadSnapshot {
 export interface AskFields {
   kind: ItemKind;
   question: string;
+  key?: string;
   context?: string | null;
   options?: readonly string[] | null;
   recommendation?: string | null;
@@ -275,9 +281,9 @@ export function createStore(
          kind, question, question_norm, context, options, recommendation, ref,
          source, card, interaction_id, status, created_at, updated_at,
          last_asked_at, ask_count, read_at, snoozed_until, closed_at,
-         close_reason, answer, message_seq, excerpt
+         close_reason, answer, message_seq, excerpt, ask_key
        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, 1,
-                 NULL, NULL, NULL, NULL, NULL, ?, ?)`,
+                 NULL, NULL, NULL, NULL, NULL, ?, ?, ?)`,
     ).run(
       id,
       input.threadId,
@@ -300,6 +306,7 @@ export function createStore(
       at,
       input.messageSeq ?? null,
       clipOrNull(input.excerpt, LIMITS.excerpt),
+      input.key ?? null,
     );
     return require(id);
   }
@@ -318,7 +325,7 @@ export function createStore(
       `UPDATE items
           SET ask_count = ask_count + 1, last_asked_at = ?, updated_at = ?,
               question = ?, question_norm = ?, context = ?, options = ?, recommendation = ?, ref = ?,
-              excerpt = ?, thread_title = ?, project_name = ?
+              excerpt = ?, thread_title = ?, project_name = ?, ask_key = COALESCE(ask_key, ?)
         WHERE id = ?`,
     ).run(
       at,
@@ -336,23 +343,36 @@ export function createStore(
         : clipOrNull(fields.excerpt, LIMITS.excerpt),
       fields.snapshot?.threadTitle ?? item.threadTitle,
       fields.snapshot?.projectName ?? item.projectName,
+      fields.key ?? null,
       id,
     );
     return require(id);
   }
 
-  /** Open and snoozed items of a thread whose question matches. */
-  function findRepeat(threadId: string, question: string, sources: readonly ItemSource[]): Item | null {
-    const norm = normalizeQuestion(clip(question.trim(), LIMITS.question));
-    const marks = sources.map(() => "?").join(", ");
+  /** Match within the project, or within the source thread if its project is unknown. */
+  function findRepeat(snapshot: ThreadSnapshot, input: AskFields): Item | null {
+    const key = input.key ?? null;
     return one(
       `SELECT * FROM items
-        WHERE thread_id = ? AND status != 'closed' AND question_norm = ?
-          AND source IN (${marks})
-        ORDER BY last_asked_at DESC LIMIT 1`,
-      threadId,
-      norm,
-      ...sources,
+        WHERE source = 'tool' AND kind = @kind
+          AND (project_id = @project OR (
+            thread_id = @thread AND (project_id IS NULL OR @project IS NULL)
+          ))
+          AND (ask_key = @key OR ((ask_key IS NULL OR @key IS NULL) AND question_norm = @question))
+          AND (status != 'closed' OR (
+            close_reason IN ('answered', 'answered-in-thread') AND answer IS NOT NULL AND closed_at >= @cutoff
+          ))
+        ORDER BY CASE WHEN ask_key = @key THEN 0 ELSE 1 END,
+                 status = 'closed', COALESCE(closed_at, last_asked_at) DESC, id
+        LIMIT 1`,
+      {
+        kind: input.kind,
+        project: snapshot.projectId,
+        thread: snapshot.threadId,
+        key,
+        question: normalizeQuestion(input.question),
+        cutoff: now() - ANSWER_MAX_AGE_MS,
+      },
     );
   }
 

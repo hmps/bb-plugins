@@ -442,12 +442,57 @@ describe("inbox_ask", () => {
     ]);
 
     t.clock.now += 5000;
-    const second = await t.harness.behavior.callAgentTool(TOOL_NAME, { ...input, question: "deploy to prod" }, { threadId: "thr_a" });
+    const second = await t.harness.behavior.callAgentTool(TOOL_NAME, input, { threadId: "thr_a" });
     expect(String(second)).toContain("asked 2 times");
     const items = await t.list();
     expect(items).toHaveLength(1);
     expect(items[0]).toMatchObject({ askCount: 2, lastAskedAt: T0 + 5000, source: "tool" });
     expect(t.pings()).toHaveLength(1);
+  });
+
+  it("uses the same project key across threads and returns the saved answer", async () => {
+    const t = await setup();
+    const input = {
+      kind: "approve",
+      key: "deploy-user:server-1",
+      question: "May I create the deploy user on server 1?",
+    } as const;
+    await t.harness.behavior.callAgentTool(TOOL_NAME, input, { threadId: "thr_a" });
+    const [item] = await t.list();
+    const cliArgs = [
+      "ask", "--kind", "approve", "--key", input.key, "--thread", "thr_b", "--json",
+      "--question", "Approve adding the server 1 deployment account?",
+    ];
+    const bumped = await t.harness.behavior.runCli(cliArgs);
+    expect(JSON.parse(bumped.stdout)).toMatchObject({
+      status: "bumped", repeated: true, item: { id: item!.id, threadId: "thr_a", askCount: 2 },
+    });
+    expect(await t.list()).toMatchObject([{ id: item!.id, question: input.question }]);
+    expect(t.pings()).toHaveLength(1);
+
+    await t.harness.behavior.callRpc("items_answer", { id: item!.id, text: "Approved for server 1." });
+    const fromTool = await t.harness.behavior.callAgentTool(
+      TOOL_NAME, { ...input, question: "Can I set up the deployment account on host 1?" }, { threadId: "thr_b" },
+    );
+    expect(String(fromTool)).toContain(`already answered ${item!.id} in thread thr_a`);
+    expect(String(fromTool)).toContain("Approved for server 1.");
+    const fromCli = await t.harness.behavior.runCli(cliArgs);
+    expect(JSON.parse(fromCli.stdout)).toMatchObject({
+      status: "answered", repeated: true, item: { id: item!.id, status: "closed" },
+      answer: "Approved for server 1.",
+    });
+    expect(await t.list()).toEqual([]);
+    expect(t.pings()).toHaveLength(1);
+    expect(t.sends()).toHaveLength(1);
+
+    await t.harness.behavior.callAgentTool(
+      TOOL_NAME, { ...input, key: "deploy-user:server-2" }, { threadId: "thr_b" },
+    );
+    expect(await t.list()).toMatchObject([{ threadId: "thr_b", askCount: 1 }]);
+
+    t.clock.now += 8 * 86_400_000;
+    await t.harness.behavior.callAgentTool(TOOL_NAME, input, { threadId: "thr_b" });
+    expect(await t.list()).toHaveLength(2);
   });
 
   it("sends the answer to the thread and closes the item", async () => {

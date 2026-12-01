@@ -130,7 +130,7 @@ bb plugin config inbox set pings false
 ```
 bb inbox list [--json] [--thread <id>] [--project <id>] [--all] [--limit <n>]
 bb inbox ask --kind <decide|approve|do> --question <q> [--context <md>]
-             [--option <o>]... [--recommendation <r>] [--ref <ref>] [--thread <id>] [--json]
+             [--key <key>] [--option <o>]... [--recommendation <r>] [--ref <ref>] [--thread <id>] [--json]
 bb inbox close <id> [--reason <text>] [--json]
 bb inbox status [--json]
 bb inbox detections [--limit <n>] [--json]
@@ -139,6 +139,9 @@ bb inbox detections [--limit <n>] [--json]
 `bb inbox list --json` prints an array that matches `cliItemSchema` in
 `contract.ts` exactly. Starbase reads it; fields are only added, never
 renamed or removed. See `skills/inbox/SKILL.md` for examples.
+
+Use the same `--key` for the same question across threads in a project.
+A repeat bumps an open or snoozed item or returns its saved answer from the last seven days.
 
 ## Card sync
 
