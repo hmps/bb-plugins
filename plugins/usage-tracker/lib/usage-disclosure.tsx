@@ -21,6 +21,7 @@ import {
   formatResetTime,
   formatUsedPercent,
   providerStatusLabel,
+  type AccountUsage,
   type ProviderUsage,
   type UsageSnapshot,
 } from "./usage.ts";
@@ -274,38 +275,32 @@ function UsageWindowRow({ entry }: { entry: SidebarWindowPace }) {
   );
 }
 
-function ProviderDetails({ provider }: { provider: ProviderUsage }) {
-  const paces = sidebarWindowPaces(provider, new Date());
+function UsageWindows({
+  usage,
+  emptyLabel,
+}: {
+  usage: AccountUsage;
+  emptyLabel: string;
+}) {
+  const paces = sidebarWindowPaces(usage, new Date());
   const entries = [paces.session, paces.weekly, ...paces.extras].filter(
     (entry): entry is SidebarWindowPace => entry !== null,
   );
 
   return (
     <>
-      <div className="usage-disclosure__identity">
-        <div>
-          <h2>{provider.name}</h2>
-          {provider.accountEmail === null ? null : (
-            <p title={provider.accountEmail}>{provider.accountEmail}</p>
-          )}
-        </div>
-        {provider.planLabel === null ? null : (
-          <span className="usage-disclosure__plan">{provider.planLabel}</span>
-        )}
-      </div>
-
-      {provider.status !== "ok" && provider.message !== null ? (
+      {usage.status !== "ok" && usage.message !== null ? (
         <p className="usage-disclosure__message" role="status">
           {entries.length > 0 ? "Showing the last update. " : ""}
-          {provider.message}
+          {usage.message}
         </p>
       ) : null}
 
       {entries.length === 0 ? (
         <p className="usage-disclosure__empty">
-          {provider.status === "ok"
-            ? "No usage limits reported for this plan."
-            : providerStatusLabel(provider.status)}
+          {usage.status === "ok"
+            ? emptyLabel
+            : providerStatusLabel(usage.status)}
         </p>
       ) : (
         <div className="usage-disclosure__windows">
@@ -313,6 +308,67 @@ function ProviderDetails({ provider }: { provider: ProviderUsage }) {
             <UsageWindowRow key={entry.window.label} entry={entry} />
           ))}
         </div>
+      )}
+    </>
+  );
+}
+
+function PlanBadge({ planLabel }: { planLabel: string | null }) {
+  return planLabel === null ? null : (
+    <span className="usage-disclosure__plan">{planLabel}</span>
+  );
+}
+
+function ProviderDetails({ provider }: { provider: ProviderUsage }) {
+  // Snapshots cached by older versions have no accounts list.
+  const accounts = provider.accounts ?? [];
+  const multiAccount = accounts.length > 1;
+
+  return (
+    <>
+      <div className="usage-disclosure__identity">
+        <div>
+          <h2>{provider.name}</h2>
+          {multiAccount ? (
+            <p>{accounts.length} accounts</p>
+          ) : provider.accountEmail === null ? null : (
+            <p title={provider.accountEmail}>{provider.accountEmail}</p>
+          )}
+        </div>
+        {multiAccount ? null : <PlanBadge planLabel={provider.planLabel} />}
+      </div>
+
+      {multiAccount ? (
+        <>
+          {provider.status !== "ok" && provider.message !== null ? (
+            <p className="usage-disclosure__message" role="status">
+              Showing the last update. {provider.message}
+            </p>
+          ) : null}
+          {accounts.map((account, index) => (
+            <section
+              key={account.accountEmail ?? index}
+              className="usage-disclosure__account"
+              aria-label={account.accountEmail ?? `Account ${index + 1}`}
+            >
+              <div className="usage-disclosure__account-heading">
+                <span title={account.accountEmail ?? undefined}>
+                  {account.accountEmail ?? `Account ${index + 1}`}
+                </span>
+                <PlanBadge planLabel={account.planLabel} />
+              </div>
+              <UsageWindows
+                usage={account}
+                emptyLabel="No usage limits reported for this account."
+              />
+            </section>
+          ))}
+        </>
+      ) : (
+        <UsageWindows
+          usage={provider}
+          emptyLabel="No usage limits reported for this plan."
+        />
       )}
 
       {provider.id === "codex" && provider.resetCreditsAvailable !== null ? (

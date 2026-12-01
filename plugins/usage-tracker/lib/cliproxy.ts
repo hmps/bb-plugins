@@ -103,32 +103,13 @@ function claudeWeekly(
   return { usedPercent: utilization * 100, reset };
 }
 
-function claudeFiveHour(
-  signals: Record<string, unknown> | null,
-  now: Date,
-): ClaudeWindowReading | null {
-  const utilization = num(signals?.["Anthropic-Ratelimit-Unified-5h-Utilization"]);
-  const reset = num(signals?.["Anthropic-Ratelimit-Unified-5h-Reset"]);
-  if (utilization === null || reset === null || !isFuture(reset, now)) {
-    return null;
-  }
-  return { usedPercent: utilization * 100, reset };
-}
-
 function claudeWindows(
   file: Record<string, unknown>,
   now: Date,
 ): RawUsageWindow[] {
   const signals = record(record(file.quota)?.signals);
   const windows: RawUsageWindow[] = [];
-  const fiveHour = claudeFiveHour(signals, now);
-  if (fiveHour !== null) {
-    windows.push({
-      label: "5-hour limit",
-      usedPercent: fiveHour.usedPercent,
-      resetsAt: epochToIso(fiveHour.reset),
-    });
-  }
+  // Claude has no five-hour window anymore. Ignore any stale 5h signals.
   const weekly = claudeWeekly(signals, now);
   if (weekly !== null) {
     windows.push({
@@ -249,22 +230,7 @@ export function parseAuthFiles(
   });
 }
 
-/** Map the first usable credential of a provider to BB's raw usage shape. */
-export function toRawUsage(
-  credentials: readonly CliproxyCredential[],
-  provider: CliproxyProvider,
-): RawProviderUsage {
-  const matching = credentials.filter((credential) => credential.provider === provider);
-  const credential = matching.find((candidate) => !candidate.disabled);
-  if (credential === undefined) {
-    return {
-      status: "error",
-      message:
-        matching.length === 0
-          ? "CLIProxyAPI has no credential for this provider."
-          : "The CLIProxyAPI credential for this provider is disabled.",
-    };
-  }
+function credentialUsage(credential: CliproxyCredential): RawProviderUsage {
   if (credential.status !== "" && credential.status !== "active") {
     return {
       status: "error",
@@ -281,6 +247,33 @@ export function toRawUsage(
     planLabel: credential.planLabel,
     windows: credential.windows,
   };
+}
+
+/**
+ * Map the enabled credentials of a provider to BB's raw usage shape. The
+ * first one is the provider's own reading. With more than one, `accounts`
+ * holds a reading for each.
+ */
+export function toRawUsage(
+  credentials: readonly CliproxyCredential[],
+  provider: CliproxyProvider,
+): RawProviderUsage {
+  const matching = credentials.filter((credential) => credential.provider === provider);
+  const enabled = matching.filter((candidate) => !candidate.disabled);
+  const [first] = enabled;
+  if (first === undefined) {
+    return {
+      status: "error",
+      message:
+        matching.length === 0
+          ? "CLIProxyAPI has no credential for this provider."
+          : "The CLIProxyAPI credential for this provider is disabled.",
+    };
+  }
+  const usage = credentialUsage(first);
+  return enabled.length > 1
+    ? { ...usage, accounts: enabled.map(credentialUsage) }
+    : usage;
 }
 
 export type FetchLike = (

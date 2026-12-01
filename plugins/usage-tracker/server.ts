@@ -50,22 +50,27 @@ const usageWindowSchema = z
   })
   .strict();
 
+const accountShape = {
+  status: z.enum([
+    "ok",
+    "not_installed",
+    "unauthenticated",
+    "expired",
+    "error",
+  ]),
+  accountEmail: z.string().nullable(),
+  planLabel: z.string().nullable(),
+  message: z.string().nullable(),
+  windows: z.array(usageWindowSchema),
+};
+
 const providerSchema = z
   .object({
     id: z.enum(PROVIDER_IDS),
     name: z.string(),
-    status: z.enum([
-      "ok",
-      "not_installed",
-      "unauthenticated",
-      "expired",
-      "error",
-    ]),
-    accountEmail: z.string().nullable(),
-    planLabel: z.string().nullable(),
-    message: z.string().nullable(),
-    windows: z.array(usageWindowSchema),
+    ...accountShape,
     resetCreditsAvailable: z.number().int().nonnegative().nullable(),
+    accounts: z.array(z.object(accountShape).strict()),
   })
   .strict();
 

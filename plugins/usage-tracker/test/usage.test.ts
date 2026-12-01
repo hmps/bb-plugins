@@ -160,6 +160,7 @@ test("normalizes not-installed and provider-error states", () => {
     message: "Provider timed out",
     windows: [],
     resetCreditsAvailable: null,
+    accounts: [],
   });
   assert.equal(providerStatusLabel("not_installed"), "Not installed");
   assert.equal(providerStatusLabel("error"), "Unavailable");
@@ -392,4 +393,47 @@ test("extraSidebarWindows returns model-scoped windows beyond session and weekly
     (entry) => entry.id === "claudeCode",
   )!;
   assert.equal(extraSidebarWindows(provider)[0]?.label, "Fable");
+});
+
+test("normalizes accounts only when there are two or more", () => {
+  const account = (accountEmail: string, usedPercent: number) => ({
+    status: "ok" as const,
+    accountEmail,
+    planLabel: "Max",
+    windows: [{ label: "Weekly limit", usedPercent, resetsAt: null }],
+  });
+  const single = normalizeUsage(
+    { claudeCode: { ...account("a@example.com", 10), accounts: [account("a@example.com", 10)] } },
+    { id: null, name: null },
+  );
+  assert.deepEqual(single.providers[1]?.accounts, []);
+
+  const multi = normalizeUsage(
+    {
+      claudeCode: {
+        ...account("a@example.com", 10),
+        accounts: [account("a@example.com", 10), account("b@example.com", 120)],
+      },
+    },
+    { id: null, name: null },
+  );
+  const accounts = multi.providers[1]?.accounts ?? [];
+  assert.deepEqual(
+    accounts.map((entry) => [entry.accountEmail, entry.windows[0]?.barPercent]),
+    [
+      ["a@example.com", 10],
+      ["b@example.com", 100],
+    ],
+  );
+
+  // A failed fetch keeps the last accounts on view.
+  const failed = normalizeUsage(
+    { claudeCode: { status: "error", message: "CLIProxyAPI is unreachable." } },
+    { id: null, name: null },
+  ).providers[1];
+  assert.ok(failed);
+  assert.equal(
+    mergeLastKnownWindows(failed, multi.providers[1]).accounts.length,
+    2,
+  );
 });

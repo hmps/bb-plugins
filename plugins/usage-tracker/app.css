@@ -335,3 +335,30 @@
   background: #d97757;
   opacity: 1;
 }
+
+.usage-disclosure__account {
+  margin-top: 0.75rem;
+  padding-top: 0.625rem;
+  border-top: 1px solid var(--sidebar-border, var(--border));
+}
+
+.usage-disclosure__account-heading {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  color: var(--muted-foreground);
+  font-size: 0.625rem;
+  line-height: 0.875rem;
+}
+
+.usage-disclosure__account-heading span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.usage-disclosure__account .usage-disclosure__windows {
+  margin-top: 0.5rem;
+}

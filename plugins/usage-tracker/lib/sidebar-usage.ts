@@ -49,8 +49,11 @@ function isWeeklyLabel(label: string): boolean {
   );
 }
 
+/** The part of a provider or account that holds usage windows. */
+type WindowSource = Pick<ProviderUsage, "windows">;
+
 export function sidebarUsageWindows(
-  provider: ProviderUsage,
+  provider: WindowSource,
 ): SidebarUsageWindows {
   return {
     session:
@@ -64,7 +67,7 @@ export function sidebarUsageWindows(
  * Windows beyond the five-hour and weekly pair, such as model-scoped quotas
  * (for example a Fable limit). They render as extra rows in the details card.
  */
-export function extraSidebarWindows(provider: ProviderUsage): UsageWindow[] {
+export function extraSidebarWindows(provider: WindowSource): UsageWindow[] {
   const { session, weekly } = sidebarUsageWindows(provider);
   return provider.windows.filter(
     (window) => window !== session && window !== weekly,
@@ -86,7 +89,7 @@ function pacedWindow(
  * weekly windows, like the weekly limit.
  */
 export function sidebarWindowPaces(
-  provider: ProviderUsage,
+  provider: WindowSource,
   now: Date,
 ): SidebarWindowPaces {
   const { session, weekly } = sidebarUsageWindows(provider);
@@ -135,17 +138,17 @@ export function mergeLastKnownWindows(
   current: ProviderUsage,
   previous: ProviderUsage | undefined,
 ): ProviderUsage {
-  if (
-    current.status === "ok" ||
-    previous === undefined ||
-    previous.windows.length === 0
-  ) {
-    return current;
-  }
+  if (current.status === "ok" || previous === undefined) return current;
+
+  // A failed fetch has no accounts. Keep the last accounts on view.
+  const accounts =
+    current.accounts.length === 0 ? (previous.accounts ?? []) : current.accounts;
+  if (previous.windows.length === 0) return { ...current, accounts };
 
   const labels = new Set(current.windows.map((window) => window.label));
   return {
     ...current,
+    accounts,
     windows: [
       ...current.windows,
       ...previous.windows.filter((window) => !labels.has(window.label)),
