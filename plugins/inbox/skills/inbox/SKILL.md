@@ -35,18 +35,24 @@ Every ask to the user goes through a decision card or `inbox_ask`.
 - Give each option as its full text, such as "Rebuild the index with Redis",
   not "Option 1" or "the second one". Give a `recommendation` when you have
   one. `ref` is your own reference, such as an issue id.
-- The call does not block. It returns the item id at once. Do not wait.
-- The user can reply directly in the thread. With a key set, Inbox checks the reply and closes the item if it answers the question.
-- Actions in Inbox send a message to your thread:
+- Pass a stable `key` that names the action and target, such as
+  `deploy-user:server-1`. Reuse it for the same question across threads and rewordings.
+- Read the result. Use a saved answer if the inbox returns one. For an open
+  item, continue with other work or end your turn. Do not repeat the question.
+- The user can reply in the source thread. With an OpenAI API key configured,
+  Inbox checks the reply and closes the item if it answers the question.
+- Actions in Inbox send a message to the item's source thread:
   - `[Inbox] Answer to inb_… (ref: X): <question>` and the answer,
   - `[Inbox] Done: <question>` (and a note) for a "do" item,
   - `[Inbox] The user dismissed inb_…: <question>. Continue with your best judgement.`
-- Asking the same question again in the same thread (same text, case and
-  trailing punctuation ignored) bumps the open item (`askCount`); it does not
-  add a second item.
+- Within the same project and ask kind, the key identifies the question.
+  If either ask has no key, Inbox compares the question text after normalizing
+  case, whitespace, and trailing punctuation.
+- A match bumps an open or snoozed item or returns a saved answer from the last
+  seven days. The source thread stays the same.
 
 Parameters: `kind` (decide | approve | do), `question` (one line, ≤300
-chars), `context` (≤20000), `options` (≤8, each ≤200), `recommendation`
+chars), `key` (≤120), `context` (≤20000), `options` (≤8, each ≤200), `recommendation`
 (≤500), `ref` (≤120).
 
 ## CLI
@@ -61,7 +67,7 @@ bb inbox list --thread thr_abc --json
 bb inbox list --project proj_abc --limit 50
 
 bb inbox ask --kind approve --question "Deploy v2 to prod?" \
-  --recommendation "Yes, after the smoke test" --ref ENG-42
+  --key deploy-v2:prod --recommendation "Yes, after the smoke test" --ref ENG-42
 bb inbox ask --kind decide --question "Which queue?" --option SQS --option Redis \
   --context "$(cat notes.md)" --thread thr_abc
 
@@ -72,7 +78,8 @@ bb inbox detections --limit 50      # newest detection log rows, for threshold t
 
 - `list`: default limit 200 (max 1000); the text output says when more exist.
 - `ask`: the thread defaults to the current thread; outside a thread, pass
-  `--thread <id>`. `--json` prints `{ "repeated": bool, "item": <list item> }`.
+  `--thread <id>`. JSON includes `status` (`added`, `bumped`, or `answered`),
+  `repeated`, and `item`. An answered match includes `answer` and a closed item.
 - `close`: closes without a message to the thread. `--json` prints
   `{ "id", "status": "closed", "closeReason": "closed" }`.
 

@@ -29,6 +29,7 @@ export const DEFAULT_DETECTION_MODEL = "gpt-6-luna";
 /** Field limits, shared by the tool, the CLI, and the RPC boundary. */
 export const LIMITS = {
   question: 300,
+  key: 120,
   context: 20_000,
   /** The passage of the agent message an ask came from. */
   excerpt: 1_500,
@@ -187,6 +188,8 @@ export type CliItem = z.infer<typeof cliItemSchema>;
 
 export const askInputSchema = z.object({
   kind: itemKindSchema,
+  key: z.string().trim().min(1).max(LIMITS.key).optional()
+    .describe("Stable project key for the action and target, such as deploy-user:server-1. Reuse it across threads and rewordings. Use a new key for a different action or target."),
   question: z
     .string()
     .trim()

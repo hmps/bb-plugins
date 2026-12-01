@@ -68,12 +68,13 @@ describe("store lifecycle", () => {
     const { store, advance } = setup();
     const item = store.insert(ask);
     advance(1000);
-    const repeat = store.findRepeat("thr_a", "  ship IT ", ["tool"]);
+    const repeat = store.findRepeat(ask, { ...ask, question: "  ship IT " });
     expect(repeat?.id).toBe(item.id);
     const bumped = store.bump(item.id, { recommendation: "No", context: "Newer" });
     expect(bumped).toMatchObject({ askCount: 2, lastAskedAt: T0 + 1000, recommendation: "No", context: "Newer" });
     expect(store.list()).toHaveLength(1);
-    expect(store.findRepeat("thr_b", "Ship it?", ["tool"])).toBeNull();
+    expect(store.findRepeat({ ...ask, threadId: "thr_b" }, ask)?.id).toBe(item.id);
+    expect(store.findRepeat({ ...ask, threadId: "thr_b", projectId: "proj_2" }, ask)).toBeNull();
   });
 
   it("closes on answer and on thread archive", () => {

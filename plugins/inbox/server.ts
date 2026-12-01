@@ -76,14 +76,15 @@ const KIND_LABEL: Record<ItemKind, string> = {
 };
 
 export const TOOL_DESCRIPTION =
-  "Put a question, approval, or task in the user's inbox. The user reads it in the inbox, away from this thread, so the question and context must make sense to someone who has not read the thread: name the real things, never \"option 1\", \"the fix above\", or \"it\". Give each option as its full text, not a number or a reference. Non-blocking: it returns at once with the item id. The user's answer arrives later in this thread as a message that starts with [Inbox].";
+  "Put a question, approval, or task in the user's inbox. Write for someone who has not read the thread. Name the real things. Avoid references like \"option 1\", \"the fix above\", or \"it\". Give each option as its full text. Pass a stable key for the action and target. Reuse the key across threads and rewordings in the same project. Read the result: an open match gives its existing item id and source thread, and an answered match gives the saved answer. Use that result and do not ask the user again.";
 
 export const INSTRUCTIONS = `Every ask to the user goes through a decision card (\`request_decisions\`) or \`${TOOL_NAME}\`. The user works from an inbox, not from each thread.
 - Use \`${TOOL_NAME}\` for approvals (kind "approve"), things the user must do themselves (kind "do"), and decisions that do not fit a card (kind "decide").
 - Write the question and \`context\` for someone who has not read the thread. Resolve every reference ("option 1", "the fix above", "it") to what it means. The context says what is asked, what each option does, and what happens on yes.
 - Give each option as its full text, not a number or a reference. Give a \`recommendation\` when you have one.
-- The call does not block. Do not wait for it; continue with other work or end your turn. The answer arrives in this thread as a message that starts with "[Inbox]".
-- Asking the same question again bumps the existing item; it does not add a second one.`;
+- Pass a stable \`key\` based on the action and target, such as deploy-user:server-1. Reuse it for that question across threads and rewordings in the project.
+- Read the result. If it contains a saved answer, use it. If the item is open, continue with other work or end your turn. The inbox sends the answer to the source thread named in the result.
+- Do not repeat the question in chat or in a new item.`;
 
 const pushOutputSchema = z.object({ ok: z.boolean() }).passthrough();
 
@@ -523,21 +524,23 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
     async function ask(
       snapshot: ThreadSnapshot,
       input: AskInput,
-    ): Promise<{ item: Item; repeated: boolean }> {
-      const repeat = store.findRepeat(snapshot.threadId, input.question, ["tool"]);
+    ): Promise<{ item: Item; status: "added" | "bumped" | "answered" }> {
+      const repeat = store.findRepeat(snapshot, input);
+      if (repeat?.status === "closed") return { item: repeat, status: "answered" };
       if (repeat) {
-        const item = store.bump(repeat.id, {
+        const item = store.bump(repeat.id, repeat.threadId === snapshot.threadId ? {
+          key: input.key,
           context: input.context,
           options: input.options,
           recommendation: input.recommendation,
           ref: input.ref,
           snapshot,
-        });
+        } : { key: input.key });
         publish();
-        return { item, repeated: true };
+        return { item, status: "bumped" };
       }
       const item = await createItem({ ...snapshot, ...input, source: "tool" });
-      return { item, repeated: false };
+      return { item, status: "added" };
     }
 
     // -----------------------------------------------------------------------
@@ -1091,15 +1094,19 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
       name: TOOL_NAME,
       description: TOOL_DESCRIPTION,
       presentation: {
-        label: { pending: "Adding to the inbox", completed: "Added to the inbox" },
+        label: { pending: "Checking the inbox", completed: "Checked the inbox" },
         icon: { glyph: "Inbox" },
       },
       parameters: askInputSchema,
       async execute(input, { threadId }) {
-        const { item, repeated } = await ask(await snapshotFor(threadId), input);
-        return repeated
-          ? `Already in the user's inbox as ${item.id} (asked ${item.askCount} times); bumped it. Do not wait; the answer arrives in this thread as a message.`
-          : `Added to the user's inbox as ${item.id}. Do not wait; the answer arrives in this thread as a message.`;
+        const { item, status } = await ask(await snapshotFor(threadId), input);
+        if (status === "answered") {
+          return `The user already answered ${item.id} in thread ${item.threadId}. Use the saved answer below.\n\n${answerMessage(item, item.answer ?? "")}`;
+        }
+        const receipt = status === "bumped"
+          ? `Already in the user's inbox as ${item.id} (asked ${item.askCount} times). Bumped the item.`
+          : `Added to the user's inbox as ${item.id}.`;
+        return `${receipt} The answer will go to thread ${item.threadId}. Do not ask again.`;
       },
     });
 
@@ -1198,7 +1205,7 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
             },
           }),
           ask: cliCommand({
-            summary: "Add an item to the user's inbox (an ask repeated in the same thread bumps the open item)",
+            summary: "Add an inbox item, bump a project match, or return its recent answer",
             options: {
               json,
               kind: {
@@ -1211,6 +1218,10 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
                 type: "string",
                 required: true,
                 description: `One line, at most ${LIMITS.question} characters`,
+              },
+              key: {
+                type: "string",
+                description: `Stable project key for the action and target, at most ${LIMITS.key} characters`,
               },
               context: {
                 type: "string",
@@ -1240,6 +1251,7 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
               const parsed = askInputSchema.safeParse({
                 kind: options.kind,
                 question: options.question,
+                key: options.key,
                 context: options.context,
                 options: options.option.length > 0 ? options.option : undefined,
                 recommendation: options.recommendation,
@@ -1270,19 +1282,23 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
                 }
                 throw error;
               }
-              const { item, repeated } = await ask(snapshot, parsed.data);
+              const { item, status } = await ask(snapshot, parsed.data);
               if (options.json) {
+                const result = status === "answered"
+                  ? { status, repeated: true, item: { ...toCliItem(item), status: "closed" }, answer: item.answer }
+                  : { status, repeated: status === "bumped", item: toCliItem(item) };
                 return {
                   exitCode: 0,
-                  stdout: `${JSON.stringify({ repeated, item: toCliItem(item) }, null, 2)}\n`,
+                  stdout: `${JSON.stringify(result, null, 2)}\n`,
                 };
               }
-              return {
-                exitCode: 0,
-                stdout: repeated
-                  ? `Bumped ${item.id} (asked ${item.askCount} times).\n`
-                  : `Added ${item.id} to the inbox.\n`,
-              };
+              if (status === "answered") {
+                return { exitCode: 0, stdout: `${answerMessage(item, item.answer ?? "")}\n` };
+              }
+              const receipt = status === "bumped"
+                ? `Bumped ${item.id} (asked ${item.askCount} times).`
+                : `Added ${item.id} to the inbox.`;
+              return { exitCode: 0, stdout: `${receipt} The answer will go to thread ${item.threadId}.\n` };
             },
           }),
           close: cliCommand({
