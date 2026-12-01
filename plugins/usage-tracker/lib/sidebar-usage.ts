@@ -193,19 +193,3 @@ export function mergeLastKnownUsage(
     ? { ...current, accounts }
     : { ...current, ...primary, accounts };
 }
-
-/** Claude has no five-hour window anymore. Hide it, also in cached data. */
-export function withoutRetiredWindows(provider: ProviderUsage): ProviderUsage {
-  if (provider.id !== "claudeCode") return provider;
-  const keep = (windows: UsageWindow[]) =>
-    windows.filter((window) => !isSessionLabel(window.label));
-  return {
-    ...provider,
-    windows: keep(provider.windows),
-    accounts:
-      provider.accounts?.map((account) => ({
-        ...account,
-        windows: keep(account.windows),
-      })) ?? null,
-  };
-}

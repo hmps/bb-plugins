@@ -106,13 +106,35 @@ function claudeWeekly(
   return { usedPercent: utilization * 100, reset };
 }
 
+/** Present only for accounts whose plan has a five-hour window. */
+function claudeFiveHour(
+  signals: Record<string, unknown> | null,
+  now: Date,
+): ClaudeWindowReading | null {
+  const utilization = num(signals?.["Anthropic-Ratelimit-Unified-5h-Utilization"]);
+  const reset = num(signals?.["Anthropic-Ratelimit-Unified-5h-Reset"]);
+  if (utilization === null || reset === null || !isFuture(reset, now)) {
+    return null;
+  }
+  return { usedPercent: utilization * 100, reset };
+}
+
 function claudeWindows(
   file: Record<string, unknown>,
   now: Date,
 ): RawUsageWindow[] {
   const signals = record(record(file.quota)?.signals);
   const windows: RawUsageWindow[] = [];
-  // Claude has no five-hour window anymore. Ignore any stale 5h signals.
+  // Some plans have a five-hour window and some do not. Show it only when
+  // the proxy reports it for this account.
+  const fiveHour = claudeFiveHour(signals, now);
+  if (fiveHour !== null) {
+    windows.push({
+      label: "5-hour limit",
+      usedPercent: fiveHour.usedPercent,
+      resetsAt: epochToIso(fiveHour.reset),
+    });
+  }
   const weekly = claudeWeekly(signals, now);
   if (weekly !== null) {
     windows.push({

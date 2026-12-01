@@ -15,7 +15,6 @@ import { providerMark } from "./provider-marks.ts";
 import {
   mergeLastKnownUsage,
   sidebarWindowPaces,
-  withoutRetiredWindows,
   type SidebarWindowPace,
 } from "./sidebar-usage.ts";
 import {
@@ -477,8 +476,7 @@ export function UsageDisclosure({
         .map((providerId) =>
           snapshot?.providers.find((provider) => provider.id === providerId),
         )
-        .filter((provider): provider is ProviderUsage => provider !== undefined)
-        .map(withoutRetiredWindows),
+        .filter((provider): provider is ProviderUsage => provider !== undefined),
     [enabledProviderIds, snapshot],
   );
   const tabIds: TabId[] = [
