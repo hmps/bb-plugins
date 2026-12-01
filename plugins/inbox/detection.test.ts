@@ -62,6 +62,52 @@ function setup(reply: string, openItems: DetectionOpenItem[] = [], timeoutMs?: n
 }
 
 describe("inbox detection", () => {
+  it("asks both model passes to exclude the CI Desk owner-command follow-up", async () => {
+    const reply = "The group policy check passed, and all three runners are registered. They are offline because their services are not started yet.\n" +
+      "\n" +
+      "The Crew now starts the three runner services. When they show \"Listening for Jobs\", I will ask you for the last check. It is read-only and also needs the `admin:org` scope:\n" +
+      "\n" +
+      "```bash\n" +
+      "bash -o pipefail -c 'ssh -T iron-phoenix cat /usr/local/share/vaam-api-runner/readback.sh | bash -s -- online'\n" +
+      "```\n" +
+      "\n" +
+      "When that check passes, remove the scope with `gh auth refresh -h github.com -r admin:org`. Then #8600 merges, and the 10-PR burst test runs.";
+    const { detect, fetch, input } = setup(reply);
+    fetch
+      .mockResolvedValueOnce(Response.json({ answers: [predicate("ask", 0.89)] }))
+      .mockResolvedValueOnce(extraction([]));
+
+    expect(await detect(input)).toMatchObject({ outcome: "no-ask", asks: [], passTwoRan: true });
+
+    const [classification, extractionRequest] = fetch.mock.calls.map(([, request]) =>
+      JSON.parse(String(request?.body)));
+    for (const instructions of [classification.questions[0].instructions, extractionRequest.instructions]) {
+      expect(instructions).toContain("only remind the user");
+      expect(instructions).toContain("follow-up steps that belong to an owner command");
+      expect(instructions).toContain("A command shown for a future request is not a request now");
+    }
+    expect(extractionRequest.instructions).toContain("Return an empty asks array if none qualify");
+  });
+
+  it("keeps a new CI Desk approval even when the reply also reminds the user", async () => {
+    const question = "May I add the MSI runners to the CI pool now?";
+    const reply = "Reminder: the Iron Phoenix readback steps are in chat. " + question;
+    const { detect, fetch, input } = setup(reply);
+    fetch
+      .mockResolvedValueOnce(Response.json({ answers: [predicate("ask", 0.89)] }))
+      .mockResolvedValueOnce(extraction([{
+        kind: "approve",
+        question,
+        context: "The CI Desk needs approval to add MSI runners to the CI pool.",
+        options: null,
+        recommendation: null,
+        excerpt: question,
+        repeatOfItemId: null,
+      }]));
+
+    expect(await detect(input)).toMatchObject({ outcome: "asks", asks: [{ kind: "approve", question }] });
+  });
+
   it("drops a SITREP reminder even when the referenced cards are in another thread", async () => {
     const reminder = "the Growth Stripe price fix (inbox) and the card for Swedish letters (å, ä, ö) in LinkedIn URLs.";
     const { detect, fetch, input } = setup(`**Blocked on you:** ${reminder}`);

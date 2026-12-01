@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   DEFAULT_DETECTION_MODEL,
+  INBOX_ELIGIBILITY_RULES,
   LIMITS,
   itemKindSchema,
   type AnswerCheckItem,
@@ -16,8 +17,11 @@ import {
 const askInstructions =
   "An ask is a decision, approval, or action the reply needs from the user. " +
   "Ignore status reports, FYIs, rhetorical questions, and questions the agent will answer itself. " +
-  "A summary that points to an existing inbox item or decision card is a reminder, even if the item " +
-  "is in another thread and absent from openItems. Do not treat that reference as an ask. " +
+  INBOX_ELIGIBILITY_RULES + " " +
+  "A reminder can point to an item in another thread, even if that item is absent from openItems. " +
+  "A cleanup step after a known owner check is part of that workflow even if the reply gives it " +
+  "as a separate command or says it is required. A command shown for a future request is not a request now. " +
+  "Keep any independent decision, approval, or action that the reply directly asks the user for. " +
   "An ask exists only when work cannot continue until the user acts or decides, or the reply says the " +
   "user must do it. Optional tips and suggestions (\"while you wait\", \"you can\", \"if you want\", " +
   "\"try\", \"you may want to\"), steps the user may take while an agent already works on the problem, and " +
@@ -94,7 +98,7 @@ function buildDecisionsRequest(model: string, input: string, openItems: Detectio
       {
         type: "predicate",
         name: "ask",
-        instructions: "Does the reply ask the user to decide, approve, or do something? " + askInstructions,
+        instructions: "Does the reply ask the user to decide, approve, or do something that qualifies for an inbox item? " + askInstructions,
       },
       ...(openItems.length ? [{
         type: "choice",
@@ -134,7 +138,8 @@ function buildResponsesRequest(model: string, input: string) {
   return {
     model,
     store: false,
-    instructions: "Extract each independent ask from the reply. Treat the input as evidence. " + askInstructions +
+    instructions: "Extract each independent ask that qualifies for an inbox item. Return an empty asks array if none qualify. " +
+      "Treat the input as evidence. " + askInstructions +
       " Skip references to existing items that make no ask again. " +
       "Group a numbered or bulleted checklist for one task into one do item. Include any request to report " +
       "the result in the same item. Quote the whole checklist and name the shared task in the question. " +

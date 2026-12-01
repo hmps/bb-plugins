@@ -121,6 +121,14 @@ async function setup(options: {
 }
 
 describe("inbox_ask guidance", () => {
+  it("keeps reminders and owner-command follow-ups out of the inbox", () => {
+    for (const text of [TOOL_DESCRIPTION, INSTRUCTIONS]) {
+      expect(text).toContain("only remind the user");
+      expect(text).toContain("follow-up steps that belong to an owner command");
+      expect(text).toContain("same command or in chat");
+    }
+  });
+
   it("asks for a question, context, and options that stand alone", () => {
     for (const text of [TOOL_DESCRIPTION, INSTRUCTIONS]) {
       expect(text).toContain("has not read the thread");
