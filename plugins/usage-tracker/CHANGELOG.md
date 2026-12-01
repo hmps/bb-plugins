@@ -6,6 +6,10 @@ All notable changes to Usage Tracker are documented here.
 
 ### Added
 
+- With CLIProxyAPI as the usage source, every enabled account of a provider
+  shows as its own block, labelled by its account email. One account looks
+  as before.
+
 - The expanded Codex card shows the number of available full usage resets.
 - Optional CLIProxyAPI support. Set the URL and management key in the plugin
   settings to add a CLIProxyAPI tab with each credential's status and recent
@@ -13,6 +17,9 @@ All notable changes to Usage Tracker are documented here.
   quotas from the proxy instead of from BB.
 
 ### Changed
+
+- Claude from CLIProxyAPI no longer shows a 5-hour limit row. Claude has no
+  five-hour window anymore, so stale 5h signals are ignored.
 
 - The sidebar now uses BB's native icon-only disclosure, provider tabs, and
   stacked usage rows.

@@ -27,7 +27,7 @@ export interface RawHealthyProviderUsage {
   windows: RawUsageWindow[];
 }
 
-export type RawProviderUsage =
+export type RawProviderUsage = (
   | RawHealthyProviderUsage
   | { status: "not_installed" }
   | { status: "unauthenticated" }
@@ -37,7 +37,13 @@ export type RawProviderUsage =
       message: string;
       planLabel?: string | null;
       accountEmail?: string | null;
-    };
+    }
+) & {
+  /** Stable source identity of the account, for matching cached readings. */
+  accountId?: string | null;
+  /** One entry per account, when the source has an account list. */
+  accounts?: RawProviderUsage[];
+};
 
 export interface RawUsageResponse {
   codex?: RawProviderUsage;
@@ -55,15 +61,24 @@ export interface UsageWindow {
   cost: UsageCost | null;
 }
 
-export interface ProviderUsage {
-  id: ProviderId;
-  name: string;
+export interface AccountUsage {
   status: ProviderStatus;
+  accountId: string | null;
   accountEmail: string | null;
   planLabel: string | null;
   message: string | null;
   windows: UsageWindow[];
+}
+
+export interface ProviderUsage extends AccountUsage {
+  id: ProviderId;
+  name: string;
   resetCreditsAvailable: number | null;
+  /**
+   * Each account of the source. Null when the source has no account list or
+   * its request failed. The panel shows blocks for two or more.
+   */
+  accounts: AccountUsage[] | null;
 }
 
 export interface UsageSnapshot {
@@ -136,32 +151,27 @@ function statusMessage(
   }
 }
 
-function normalizeProvider(
+function normalizeAccount(
   definition: ProviderDefinition,
   usage: RawProviderUsage,
-  resetCreditsAvailable: number | null,
-): ProviderUsage {
+): AccountUsage {
   if (usage.status !== "ok") {
     return {
-      id: definition.id,
-      name: definition.name,
       status: usage.status,
+      accountId: usage.accountId ?? null,
       accountEmail: usage.status === "error" ? (usage.accountEmail ?? null) : null,
       planLabel: usage.status === "error" ? (usage.planLabel ?? null) : null,
       message: statusMessage(definition, usage),
       windows: [],
-      resetCreditsAvailable,
     };
   }
 
   return {
-    id: definition.id,
-    name: definition.name,
     status: "ok",
+    accountId: usage.accountId ?? null,
     accountEmail: usage.accountEmail,
     planLabel: usage.planLabel,
     message: null,
-    resetCreditsAvailable,
     windows: usage.windows.map((window) => ({
       label: window.label,
       usedPercent: finiteNumber(window.usedPercent, "usedPercent"),
@@ -181,6 +191,24 @@ function normalizeProvider(
               ),
             },
     })),
+  };
+}
+
+function normalizeProvider(
+  definition: ProviderDefinition,
+  usage: RawProviderUsage,
+  resetCreditsAvailable: number | null,
+): ProviderUsage {
+  const accounts = usage.accounts;
+  return {
+    id: definition.id,
+    name: definition.name,
+    ...normalizeAccount(definition, usage),
+    resetCreditsAvailable,
+    accounts:
+      accounts === undefined
+        ? null
+        : accounts.map((account) => normalizeAccount(definition, account)),
   };
 }
 

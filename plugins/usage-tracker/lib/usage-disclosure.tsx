@@ -13,19 +13,23 @@ import {
 } from "./preferences.ts";
 import { providerMark } from "./provider-marks.ts";
 import {
-  mergeLastKnownWindows,
+  mergeLastKnownUsage,
   sidebarWindowPaces,
+  withoutRetiredWindows,
   type SidebarWindowPace,
 } from "./sidebar-usage.ts";
 import {
   formatResetTime,
   formatUsedPercent,
   providerStatusLabel,
+  type AccountUsage,
   type ProviderUsage,
   type UsageSnapshot,
 } from "./usage.ts";
 
-const CACHE_KEY = "bb:usage-tracker:sidebar:last-known";
+const CACHE_KEY = "bb:usage-tracker:sidebar:last-known:v2";
+/** Older caches could hold a CLIProxyAPI API key as an account label. */
+const LEGACY_CACHE_KEY = "bb:usage-tracker:sidebar:last-known";
 const AUTO_REFRESH_MS = 5 * 60_000;
 
 interface RpcEnvelope<T> {
@@ -40,6 +44,7 @@ interface PreferencesResult {
 }
 
 interface CliproxyCredentialView {
+  id: string;
   provider: string;
   account: string;
   status: string;
@@ -62,6 +67,7 @@ type TabId = SidebarProviderId | typeof CLIPROXY_TAB;
 
 function readCachedSnapshot(): UsageSnapshot | null {
   try {
+    localStorage.removeItem(LEGACY_CACHE_KEY);
     const value: unknown = JSON.parse(localStorage.getItem(CACHE_KEY) ?? "null");
     if (
       value === null ||
@@ -84,14 +90,24 @@ function cacheSnapshot(snapshot: UsageSnapshot): void {
   }
 }
 
+const CLIPROXY_HOST_NAME = "CLIProxyAPI";
+
 function mergeSnapshot(
   current: UsageSnapshot,
   previous: UsageSnapshot | null,
 ): UsageSnapshot {
+  // Never mix readings from BB and from CLIProxyAPI.
+  if (
+    previous !== null &&
+    (current.host.name === CLIPROXY_HOST_NAME) !==
+      (previous.host.name === CLIPROXY_HOST_NAME)
+  ) {
+    return current;
+  }
   return {
     ...current,
     providers: current.providers.map((provider) =>
-      mergeLastKnownWindows(
+      mergeLastKnownUsage(
         provider,
         previous?.providers.find((candidate) => candidate.id === provider.id),
       ),
@@ -209,7 +225,7 @@ function CliproxyDetails({ overview }: { overview: CliproxyOverview | null }) {
         <div className="usage-disclosure__windows">
           {overview.credentials.map((credential) => (
             <div
-              key={`${credential.provider}:${credential.account}`}
+              key={credential.id || `${credential.provider}:${credential.account}`}
               className="usage-disclosure__credential"
               data-inactive={
                 credential.disabled || credential.status !== "active"
@@ -274,38 +290,32 @@ function UsageWindowRow({ entry }: { entry: SidebarWindowPace }) {
   );
 }
 
-function ProviderDetails({ provider }: { provider: ProviderUsage }) {
-  const paces = sidebarWindowPaces(provider, new Date());
+function UsageWindows({
+  usage,
+  emptyLabel,
+}: {
+  usage: AccountUsage;
+  emptyLabel: string;
+}) {
+  const paces = sidebarWindowPaces(usage, new Date());
   const entries = [paces.session, paces.weekly, ...paces.extras].filter(
     (entry): entry is SidebarWindowPace => entry !== null,
   );
 
   return (
     <>
-      <div className="usage-disclosure__identity">
-        <div>
-          <h2>{provider.name}</h2>
-          {provider.accountEmail === null ? null : (
-            <p title={provider.accountEmail}>{provider.accountEmail}</p>
-          )}
-        </div>
-        {provider.planLabel === null ? null : (
-          <span className="usage-disclosure__plan">{provider.planLabel}</span>
-        )}
-      </div>
-
-      {provider.status !== "ok" && provider.message !== null ? (
+      {usage.status !== "ok" && usage.message !== null ? (
         <p className="usage-disclosure__message" role="status">
           {entries.length > 0 ? "Showing the last update. " : ""}
-          {provider.message}
+          {usage.message}
         </p>
       ) : null}
 
       {entries.length === 0 ? (
         <p className="usage-disclosure__empty">
-          {provider.status === "ok"
-            ? "No usage limits reported for this plan."
-            : providerStatusLabel(provider.status)}
+          {usage.status === "ok"
+            ? emptyLabel
+            : providerStatusLabel(usage.status)}
         </p>
       ) : (
         <div className="usage-disclosure__windows">
@@ -313,6 +323,69 @@ function ProviderDetails({ provider }: { provider: ProviderUsage }) {
             <UsageWindowRow key={entry.window.label} entry={entry} />
           ))}
         </div>
+      )}
+    </>
+  );
+}
+
+function PlanBadge({ planLabel }: { planLabel: string | null }) {
+  return planLabel === null ? null : (
+    <span className="usage-disclosure__plan">{planLabel}</span>
+  );
+}
+
+function ProviderDetails({ provider }: { provider: ProviderUsage }) {
+  // Snapshots cached by older versions have no accounts list.
+  const accounts = provider.accounts ?? [];
+  const multiAccount = accounts.length > 1;
+
+  return (
+    <>
+      <div className="usage-disclosure__identity">
+        <div>
+          <h2>{provider.name}</h2>
+          {multiAccount ? (
+            <p>{accounts.length} accounts</p>
+          ) : provider.accountEmail === null ? null : (
+            <p title={provider.accountEmail}>{provider.accountEmail}</p>
+          )}
+        </div>
+        {multiAccount ? null : <PlanBadge planLabel={provider.planLabel} />}
+      </div>
+
+      {multiAccount ? (
+        <>
+          {provider.status !== "ok" &&
+          provider.message !== null &&
+          !accounts.some((account) => account.message === provider.message) ? (
+            <p className="usage-disclosure__message" role="status">
+              Showing the last update. {provider.message}
+            </p>
+          ) : null}
+          {accounts.map((account, index) => (
+            <section
+              key={account.accountId ?? account.accountEmail ?? index}
+              className="usage-disclosure__account"
+              aria-label={account.accountEmail ?? `Account ${index + 1}`}
+            >
+              <div className="usage-disclosure__account-heading">
+                <span title={account.accountEmail ?? undefined}>
+                  {account.accountEmail ?? `Account ${index + 1}`}
+                </span>
+                <PlanBadge planLabel={account.planLabel} />
+              </div>
+              <UsageWindows
+                usage={account}
+                emptyLabel="No usage limits reported for this account."
+              />
+            </section>
+          ))}
+        </>
+      ) : (
+        <UsageWindows
+          usage={provider}
+          emptyLabel="No usage limits reported for this plan."
+        />
       )}
 
       {provider.id === "codex" && provider.resetCreditsAvailable !== null ? (
@@ -404,7 +477,8 @@ export function UsageDisclosure({
         .map((providerId) =>
           snapshot?.providers.find((provider) => provider.id === providerId),
         )
-        .filter((provider): provider is ProviderUsage => provider !== undefined),
+        .filter((provider): provider is ProviderUsage => provider !== undefined)
+        .map(withoutRetiredWindows),
     [enabledProviderIds, snapshot],
   );
   const tabIds: TabId[] = [

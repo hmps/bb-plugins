@@ -185,10 +185,12 @@ function claudeProvider(): ProviderUsage {
     id: "claudeCode",
     name: "Claude Code",
     status: "ok",
+    accountId: null,
     accountEmail: null,
     planLabel: null,
     message: null,
     resetCreditsAvailable: null,
+    accounts: [],
     windows: [
       usageWindow("Current session", 50, resetIn(2.5 * HOUR_MS)),
       usageWindow("Weekly limit", 20, resetIn(3.5 * 24 * HOUR_MS)),

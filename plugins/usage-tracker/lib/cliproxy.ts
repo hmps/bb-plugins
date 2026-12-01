@@ -15,7 +15,10 @@ export interface CliproxyRequestBucket {
 }
 
 export interface CliproxyCredential {
+  /** Stable proxy identity of the credential. Never shown. */
+  id: string;
   provider: string;
+  /** Display label. Never an API key. */
   account: string;
   status: string;
   statusMessage: string;
@@ -103,32 +106,13 @@ function claudeWeekly(
   return { usedPercent: utilization * 100, reset };
 }
 
-function claudeFiveHour(
-  signals: Record<string, unknown> | null,
-  now: Date,
-): ClaudeWindowReading | null {
-  const utilization = num(signals?.["Anthropic-Ratelimit-Unified-5h-Utilization"]);
-  const reset = num(signals?.["Anthropic-Ratelimit-Unified-5h-Reset"]);
-  if (utilization === null || reset === null || !isFuture(reset, now)) {
-    return null;
-  }
-  return { usedPercent: utilization * 100, reset };
-}
-
 function claudeWindows(
   file: Record<string, unknown>,
   now: Date,
 ): RawUsageWindow[] {
   const signals = record(record(file.quota)?.signals);
   const windows: RawUsageWindow[] = [];
-  const fiveHour = claudeFiveHour(signals, now);
-  if (fiveHour !== null) {
-    windows.push({
-      label: "5-hour limit",
-      usedPercent: fiveHour.usedPercent,
-      resetsAt: epochToIso(fiveHour.reset),
-    });
-  }
+  // Claude has no five-hour window anymore. Ignore any stale 5h signals.
   const weekly = claudeWeekly(signals, now);
   if (weekly !== null) {
     windows.push({
@@ -202,6 +186,16 @@ function planLabel(file: Record<string, unknown>): string | null {
   return plan === "" ? null : plan.charAt(0).toUpperCase() + plan.slice(1);
 }
 
+/**
+ * A display label for a credential. For an API-key credential the proxy puts
+ * the key itself in `account`, so that field is used for OAuth only.
+ */
+function accountLabel(file: Record<string, unknown>): string {
+  if (str(file.email) !== "") return str(file.email);
+  if (str(file.account_type) === "api_key") return str(file.label) || "API key";
+  return str(file.account) || str(file.label) || str(file.name);
+}
+
 /** Read the `files` list of `GET /v0/management/auth-files`. */
 export function parseAuthFiles(
   body: unknown,
@@ -228,8 +222,8 @@ export function parseAuthFiles(
     return [
       {
         provider,
-        account:
-          str(file.account) || str(file.email) || str(file.label) || str(file.name),
+        id: str(file.id) || str(file.name),
+        account: accountLabel(file),
         status: str(file.status),
         statusMessage: str(file.status_message),
         disabled: file.disabled === true,
@@ -249,38 +243,52 @@ export function parseAuthFiles(
   });
 }
 
-/** Map the first usable credential of a provider to BB's raw usage shape. */
-export function toRawUsage(
-  credentials: readonly CliproxyCredential[],
-  provider: CliproxyProvider,
-): RawProviderUsage {
-  const matching = credentials.filter((credential) => credential.provider === provider);
-  const credential = matching.find((candidate) => !candidate.disabled);
-  if (credential === undefined) {
-    return {
-      status: "error",
-      message:
-        matching.length === 0
-          ? "CLIProxyAPI has no credential for this provider."
-          : "The CLIProxyAPI credential for this provider is disabled.",
-    };
-  }
+function credentialUsage(credential: CliproxyCredential): RawProviderUsage {
   if (credential.status !== "" && credential.status !== "active") {
     return {
       status: "error",
       message:
         credential.statusMessage ||
         `The CLIProxyAPI credential is ${credential.status}.`,
+      accountId: credential.id || null,
       accountEmail: credential.account || null,
       planLabel: credential.planLabel,
     };
   }
   return {
     status: "ok",
+    accountId: credential.id || null,
     accountEmail: credential.account || null,
     planLabel: credential.planLabel,
     windows: credential.windows,
   };
+}
+
+/**
+ * Map the enabled credentials of a provider to BB's raw usage shape. The
+ * first healthy one is the provider's own reading. `accounts` holds a reading
+ * for each, so the panel knows the proxy answered.
+ */
+export function toRawUsage(
+  credentials: readonly CliproxyCredential[],
+  provider: CliproxyProvider,
+): RawProviderUsage {
+  const matching = credentials.filter((credential) => credential.provider === provider);
+  const enabled = matching.filter((candidate) => !candidate.disabled);
+  const accounts = enabled.map(credentialUsage);
+  const primary =
+    accounts.find((account) => account.status === "ok") ?? accounts[0];
+  if (primary === undefined) {
+    return {
+      status: "error",
+      message:
+        matching.length === 0
+          ? "CLIProxyAPI has no credential for this provider."
+          : "The CLIProxyAPI credential for this provider is disabled.",
+      accounts,
+    };
+  }
+  return { ...primary, accounts };
 }
 
 export type FetchLike = (

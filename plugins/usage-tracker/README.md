@@ -62,7 +62,10 @@ To read usage through [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI
 set **CLIProxyAPI URL** and **CLIProxyAPI management key** in the plugin
 settings. A CLIProxyAPI tab then shows each credential and its recent requests.
 Set **Usage source** to CLIProxyAPI to take the Claude and Codex quotas from
-the proxy.
+the proxy. When CLIProxyAPI holds more than one enabled
+account for a provider, the card shows one block for each account, labelled
+by its account email. Claude shows the weekly limit and model-scoped weekly
+limits; it has no five-hour window.
 
 ## Use
 

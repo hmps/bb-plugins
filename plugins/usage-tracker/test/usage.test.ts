@@ -17,7 +17,9 @@ import {
 } from "../lib/usage.ts";
 import {
   extraSidebarWindows,
+  mergeLastKnownUsage,
   mergeLastKnownWindows,
+  withoutRetiredWindows,
   sidebarUsagePrimarySummary,
   sidebarUsageSummary,
   sidebarUsageWindows,
@@ -155,11 +157,13 @@ test("normalizes not-installed and provider-error states", () => {
     id: "claudeCode",
     name: "Claude Code",
     status: "error",
+    accountId: null,
     accountEmail: "account@example.com",
     planLabel: "Max",
     message: "Provider timed out",
     windows: [],
     resetCreditsAvailable: null,
+    accounts: null,
   });
   assert.equal(providerStatusLabel("not_installed"), "Not installed");
   assert.equal(providerStatusLabel("error"), "Unavailable");
@@ -392,4 +396,130 @@ test("extraSidebarWindows returns model-scoped windows beyond session and weekly
     (entry) => entry.id === "claudeCode",
   )!;
   assert.equal(extraSidebarWindows(provider)[0]?.label, "Fable");
+});
+
+function proxyAccount(accountId: string, usedPercent: number) {
+  return {
+    status: "ok" as const,
+    accountId,
+    accountEmail: "same@example.com",
+    planLabel: "Max",
+    windows: [{ label: "Weekly limit", usedPercent, resetsAt: null }],
+  };
+}
+
+function proxyFailure(accountId: string) {
+  return {
+    status: "error" as const,
+    message: "token expired",
+    accountId,
+    accountEmail: "same@example.com",
+  };
+}
+
+function proxyClaude(response: RawUsageResponse["claudeCode"]) {
+  const provider = normalizeUsage(
+    { claudeCode: response },
+    { id: null, name: "CLIProxyAPI" },
+  ).providers[1];
+  assert.ok(provider);
+  return provider;
+}
+
+const twoAccounts = () =>
+  proxyClaude({
+    ...proxyAccount("a", 10),
+    accounts: [proxyAccount("a", 10), proxyAccount("b", 120)],
+  });
+
+test("normalizes every proxy account and clamps its bars", () => {
+  assert.deepEqual(
+    twoAccounts().accounts?.map((entry) => [entry.accountId, entry.windows[0]?.barPercent]),
+    [
+      ["a", 10],
+      ["b", 100],
+    ],
+  );
+});
+
+test("a failed proxy request keeps the last accounts", () => {
+  const failed = proxyClaude({ status: "error", message: "CLIProxyAPI is unreachable." });
+  assert.equal(failed.accounts, null);
+  const merged = mergeLastKnownUsage(failed, twoAccounts());
+  assert.equal(merged.accounts?.length, 2);
+  assert.equal(merged.windows[0]?.usedPercent, 10);
+});
+
+test("a proxy answer with no enabled account clears old rows", () => {
+  const none = proxyClaude({
+    status: "error",
+    message: "The CLIProxyAPI credential for this provider is disabled.",
+    accounts: [],
+  });
+  const merged = mergeLastKnownUsage(none, twoAccounts());
+  assert.deepEqual(merged.accounts, []);
+  assert.deepEqual(merged.windows, []);
+});
+
+test("failed accounts keep their own rows, matched by id not email", () => {
+  // Both accounts share an email; only "b" is left, and it fails.
+  const onlyB = proxyClaude({ ...proxyFailure("b"), accounts: [proxyFailure("b")] });
+  const merged = mergeLastKnownUsage(onlyB, twoAccounts());
+  assert.equal(merged.windows[0]?.usedPercent, 120);
+  assert.equal(merged.accounts?.[0]?.windows[0]?.usedPercent, 120);
+
+  // "b" was alone; "c" joins while "b" fails.
+  const previous = proxyClaude({ ...proxyAccount("b", 40), accounts: [proxyAccount("b", 40)] });
+  const joined = proxyClaude({
+    ...proxyAccount("c", 5),
+    accounts: [proxyFailure("b"), proxyAccount("c", 5)],
+  });
+  assert.deepEqual(
+    mergeLastKnownUsage(joined, previous).accounts?.map((entry) => [
+      entry.accountId,
+      entry.status,
+      entry.windows[0]?.usedPercent,
+    ]),
+    [
+      ["b", "error", 40],
+      ["c", "ok", 5],
+    ],
+  );
+});
+
+test("Claude hides 5-hour rows, also from cached data; Codex keeps them", () => {
+  const window = (label: string) => ({
+    label,
+    usedPercent: 5,
+    barPercent: 5,
+    resetsAt: null,
+    cost: null,
+  });
+  const base = {
+    status: "ok" as const,
+    accountId: null,
+    accountEmail: null,
+    planLabel: null,
+    message: null,
+    windows: [window("5-hour limit"), window("Weekly limit")],
+    resetCreditsAvailable: null,
+  };
+  const claude = withoutRetiredWindows({
+    ...base,
+    id: "claudeCode",
+    name: "Claude Code",
+    accounts: [{ ...base, accountEmail: "a@example.com" }],
+  });
+  assert.deepEqual(claude.windows.map((entry) => entry.label), ["Weekly limit"]);
+  assert.deepEqual(
+    claude.accounts?.[0]?.windows.map((entry) => entry.label),
+    ["Weekly limit"],
+  );
+  const codex = withoutRetiredWindows({
+    ...base,
+    id: "codex",
+    name: "Codex",
+    accounts: null,
+  });
+  assert.equal(codex.windows.length, 2);
 });

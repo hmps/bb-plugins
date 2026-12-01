@@ -1,5 +1,6 @@
 import {
   formatUsedPercent,
+  type AccountUsage,
   type ProviderUsage,
   type UsageWindow,
 } from "./usage.ts";
@@ -49,8 +50,11 @@ function isWeeklyLabel(label: string): boolean {
   );
 }
 
+/** The part of a provider or account that holds usage windows. */
+type WindowSource = Pick<ProviderUsage, "windows">;
+
 export function sidebarUsageWindows(
-  provider: ProviderUsage,
+  provider: WindowSource,
 ): SidebarUsageWindows {
   return {
     session:
@@ -64,7 +68,7 @@ export function sidebarUsageWindows(
  * Windows beyond the five-hour and weekly pair, such as model-scoped quotas
  * (for example a Fable limit). They render as extra rows in the details card.
  */
-export function extraSidebarWindows(provider: ProviderUsage): UsageWindow[] {
+export function extraSidebarWindows(provider: WindowSource): UsageWindow[] {
   const { session, weekly } = sidebarUsageWindows(provider);
   return provider.windows.filter(
     (window) => window !== session && window !== weekly,
@@ -86,7 +90,7 @@ function pacedWindow(
  * weekly windows, like the weekly limit.
  */
 export function sidebarWindowPaces(
-  provider: ProviderUsage,
+  provider: WindowSource,
   now: Date,
 ): SidebarWindowPaces {
   const { session, weekly } = sidebarUsageWindows(provider);
@@ -131,10 +135,10 @@ export function sidebarUsagePrimarySummary(provider: ProviderUsage): string {
   return primary === null ? "—%" : `${formatUsedPercent(primary.usedPercent)}%`;
 }
 
-export function mergeLastKnownWindows(
-  current: ProviderUsage,
-  previous: ProviderUsage | undefined,
-): ProviderUsage {
+export function mergeLastKnownWindows<T extends AccountUsage>(
+  current: T,
+  previous: AccountUsage | undefined,
+): T {
   if (
     current.status === "ok" ||
     previous === undefined ||
@@ -150,5 +154,58 @@ export function mergeLastKnownWindows(
       ...current.windows,
       ...previous.windows.filter((window) => !labels.has(window.label)),
     ],
+  };
+}
+
+/**
+ * Keep last-known values through errors. When the source request failed
+ * (accounts null), keep the last account list. When the source answered,
+ * its account list stands, and each failed account keeps its own last-known
+ * windows, matched by account id.
+ */
+export function mergeLastKnownUsage(
+  current: ProviderUsage,
+  previous: ProviderUsage | undefined,
+): ProviderUsage {
+  // Snapshots cached by older versions have no accounts field.
+  const previousAccounts = previous?.accounts ?? null;
+  if (current.accounts === null) {
+    const merged = mergeLastKnownWindows(current, previous);
+    return current.status === "ok"
+      ? merged
+      : { ...merged, accounts: previousAccounts };
+  }
+  const accounts = current.accounts.map((account) =>
+    mergeLastKnownWindows(
+      account,
+      account.accountId === null
+        ? undefined
+        : previousAccounts?.find(
+            (candidate) => candidate.accountId === account.accountId,
+          ),
+    ),
+  );
+  const primary = accounts.find(
+    (account) =>
+      account.accountId !== null && account.accountId === current.accountId,
+  );
+  return primary === undefined
+    ? { ...current, accounts }
+    : { ...current, ...primary, accounts };
+}
+
+/** Claude has no five-hour window anymore. Hide it, also in cached data. */
+export function withoutRetiredWindows(provider: ProviderUsage): ProviderUsage {
+  if (provider.id !== "claudeCode") return provider;
+  const keep = (windows: UsageWindow[]) =>
+    windows.filter((window) => !isSessionLabel(window.label));
+  return {
+    ...provider,
+    windows: keep(provider.windows),
+    accounts:
+      provider.accounts?.map((account) => ({
+        ...account,
+        windows: keep(account.windows),
+      })) ?? null,
   };
 }
