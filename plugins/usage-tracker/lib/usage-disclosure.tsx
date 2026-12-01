@@ -27,7 +27,9 @@ import {
   type UsageSnapshot,
 } from "./usage.ts";
 
-const CACHE_KEY = "bb:usage-tracker:sidebar:last-known";
+const CACHE_KEY = "bb:usage-tracker:sidebar:last-known:v2";
+/** Older caches could hold a CLIProxyAPI API key as an account label. */
+const LEGACY_CACHE_KEY = "bb:usage-tracker:sidebar:last-known";
 const AUTO_REFRESH_MS = 5 * 60_000;
 
 interface RpcEnvelope<T> {
@@ -65,6 +67,7 @@ type TabId = SidebarProviderId | typeof CLIPROXY_TAB;
 
 function readCachedSnapshot(): UsageSnapshot | null {
   try {
+    localStorage.removeItem(LEGACY_CACHE_KEY);
     const value: unknown = JSON.parse(localStorage.getItem(CACHE_KEY) ?? "null");
     if (
       value === null ||
