@@ -1,6 +1,6 @@
 ---
 name: inbox
-description: The user's inbox in bb — the one place for everything that waits on the user. Use it to put an approval, a task for the user, or a decision that does not fit a card in front of the user (`inbox_ask` or `bb inbox ask`), and to list, check, or close inbox items (`bb inbox list|close|status|detections`).
+description: The user's inbox in bb — the one place for everything that waits on the user. Use it to put an approval, a task for the user, or a decision that does not fit a card in front of the user (`inbox_ask` or `bb inbox ask`), to list, check, dismiss, reject, or close inbox items (`bb inbox list|close|dismiss|reject|status|detections`), and to read or remove the rejected examples (`bb inbox examples list|delete`).
 ---
 
 # Inbox
@@ -46,7 +46,14 @@ Every ask to the user goes through a decision card or `inbox_ask`.
 - Actions in Inbox send a message to the item's source thread:
   - `[Inbox] Answer to inb_… (ref: X): <question>` and the answer,
   - `[Inbox] Done: <question>` (and a note) for a "do" item,
-  - `[Inbox] The user dismissed inb_…: <question>. Continue with your best judgement.`
+  - `[Inbox] The user rejected inb_… as not an inbox item: <question>` with the
+    reason, when the user says the item should not have been in the inbox.
+    Do not wait for an answer, and do not send items like it again.
+- Dismiss sends no message. A dismissed tool item just leaves the inbox; for a
+  dismissed card, `request_decisions` returns that the user dismissed it.
+- Read the rejected examples in your instructions (and once in an
+  `inbox_ask` result). They are items the user said do not belong in the
+  inbox, with the reason. Do not ask for things like them.
 - Within the same project and ask kind, the key identifies the question.
   If either ask has no key, Inbox compares the question text after normalizing
   case, whitespace, and trailing punctuation.
@@ -74,6 +81,10 @@ bb inbox ask --kind decide --question "Which queue?" --option SQS --option Redis
   --context "$(cat notes.md)" --thread thr_abc
 
 bb inbox close inb_AbCdEfGhIj --reason "done in another thread"
+bb inbox dismiss inb_AbCdEfGhIj     # no message to the thread
+bb inbox reject inb_AbCdEfGhIj --reason "a status report, not a question"
+bb inbox examples list              # rejected examples, newest first
+bb inbox examples delete rej_AbCdEfGhIj
 bb inbox status                     # detection on/off (+ reason, model) and counts
 bb inbox detections --limit 50      # newest detection log rows, for threshold tuning
 ```
@@ -84,6 +95,9 @@ bb inbox detections --limit 50      # newest detection log rows, for threshold t
   `repeated`, and `item`. An answered match includes `answer` and a closed item.
 - `close`: closes without a message to the thread. `--json` prints
   `{ "id", "status": "closed", "closeReason": "closed" }`.
+- `dismiss`: the same as Dismiss in the UI (a card is cancelled). `reject`:
+  the same as Reject; `--reason` is required (≤500 chars).
+- `examples list|delete`: the stored labeled examples. Delete a wrong one.
 
 ## JSON contract (`bb inbox list --json`)
 
@@ -125,6 +139,8 @@ open | snoozed. Dates are ISO 8601.
   item at or above this score. See `answered-in-thread` in `bb inbox detections`.
 - `pings` (true) — one push per new item and a daily nudge.
 - `nudgeHour` (9) — hour of the daily nudge, server local time.
+- `feedbackThreadId` (empty) — the thread that gets each rejected item and
+  its reason, to improve the inbox rules. Empty: no message.
 
 ## Constraints
 
