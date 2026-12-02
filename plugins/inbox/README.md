@@ -40,7 +40,8 @@ The page refetches on the realtime signal `items-changed`
 | Answer         | Card: answers the card in its thread. Tool/detected: sends `[Inbox] Answer to inb_… (ref: X): …`. |
 | Done           | "do" items: sends `[Inbox] Done: <question>` (and a note).                                       |
 | Snooze         | Hides the item until a time; it then comes back open and unread.                                 |
-| Dismiss        | Card: cancels the card. Tool: sends `[Inbox] The user dismissed inb_…`. Detected: no message.    |
+| Dismiss        | Removes the item. Sends no message. A card is cancelled, so the agent's `request_decisions` call returns "dismissed". |
+| Reject         | "This should not be an inbox item": needs a reason. Closes as `rejected`, stores a labeled example, tells the feedback thread, and sends the reason to the source thread of a card or tool item. |
 | Hand to parent | Sends the item to the source thread's parent thread and closes it.                               |
 | Close          | Closes without a message (`bb inbox close`, `items_close`).                                      |
 
@@ -55,6 +56,38 @@ answer as text; its images follow in a second message,
 An item also closes when its thread is archived or deleted, when its card
 settles outside the inbox, or when detection sees a later reply that
 resolves it (tool and detected items only).
+
+### Reject and labeled examples
+
+Reject asks why the item should not be in the inbox. The reason is
+required (at most 500 chars). Inbox then:
+
+1. cancels a card in its thread, the same as Dismiss,
+2. stores a labeled example in `rejected_examples`: the question, kind,
+   source, a short excerpt (the item's source passage, else its context, at
+   most 300 chars), and the reason. Secret-like tokens are masked. Images
+   are never stored,
+3. closes the item as `rejected`, with the reason as its answer,
+4. sends the source thread of a card or tool item one message:
+   `[Inbox] The user rejected inb_… as not an inbox item: <question>`, the
+   reason, and "Do not wait for an answer and do not ask again". A detected
+   item gets no message: its agent did not ask, waits on nothing, and a
+   message would start a new turn,
+5. sends `feedbackThreadId` (when set) the item, the reason, and the
+   example id, so its owner can change the rules when one example is not
+   enough.
+
+The examples feed every source of items. The newest 10, one per question,
+go into both detection passes as negatives ("The user rejected these
+earlier inbox items…"), and into the agent instructions that Inbox
+contributes ("The user rejected these inbox items. Do not send items like
+them"). A running agent session keeps the instructions it started with, so
+the next `inbox_ask` result in that thread carries the examples once.
+
+```
+bb inbox examples list
+bb inbox examples delete rej_…
+```
 
 Keys on the inbox page (not while you type, not with a modifier): `j` and
 `k` go to the next and previous item, and `e` dismisses the open item. The
@@ -120,6 +153,7 @@ detector error logs a warning and changes nothing.
 | `answerThreshold`  | `0.8`        | An item closes as answered in thread at or above this score. |
 | `pings`            | `true`       | One push per new item, and the daily nudge.              |
 | `nudgeHour`        | `9`          | Hour of the daily nudge (0-23, server local time).       |
+| `feedbackThreadId` | (empty)      | Thread that gets each rejected item and its reason.      |
 
 ```
 bb plugin config inbox set pings false
@@ -132,6 +166,10 @@ bb inbox list [--json] [--thread <id>] [--project <id>] [--all] [--limit <n>]
 bb inbox ask --kind <decide|approve|do> --question <q> [--context <md>]
              [--key <key>] [--option <o>]... [--recommendation <r>] [--ref <ref>] [--thread <id>] [--json]
 bb inbox close <id> [--reason <text>] [--json]
+bb inbox dismiss <id> [--json]
+bb inbox reject <id> --reason <text> [--json]
+bb inbox examples list [--json]
+bb inbox examples delete <rej-id> [--json]
 bb inbox status [--json]
 bb inbox detections [--limit <n>] [--json]
 ```

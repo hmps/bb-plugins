@@ -17,9 +17,11 @@ import {
   type Item,
 } from "./contract";
 import { createDetector as createOpenAiDetector } from "./detection";
+import { redactSecrets } from "./store";
 import { INSTRUCTIONS, TOOL_DESCRIPTION, createInboxPlugin, pickMessageSeq, type MessageEventRow } from "./server";
 
 const T0 = 1_800_000_000_000;
+const key = { openaiApiKey: "sk-test-key" };
 
 function result(overrides: Partial<DetectionResult> = {}): DetectionResult {
   return {
@@ -250,6 +252,204 @@ describe("answers in the thread", () => {
   });
 });
 
+describe("dismiss and reject", () => {
+  const feedback = { feedbackThreadId: "thr_feedback" };
+  async function toolItem(t: Awaited<ReturnType<typeof setup>>, question = "Check the dashboard later?") {
+    await t.harness.behavior.callAgentTool(TOOL_NAME, { kind: "do", question }, { threadId: "thr_a" });
+    return (await t.list()).find((item) => item.question === question)!;
+  }
+
+  it("dismisses every source with no message; a card is only cancelled", async () => {
+    const t = await setup({ settings: { ...key, ...feedback } });
+    const tool = await toolItem(t);
+    t.detect.mockResolvedValueOnce(result({
+      outcome: "asks",
+      passTwoRan: true,
+      asks: [{ kind: "approve", question: "Merge PR 3?", options: null, recommendation: null, context: null, excerpt: null, repeatOfItemId: null }],
+    }));
+    await t.idle("thr_b", "Merge PR 3?");
+    await t.harness.behavior.emitThreadEvent("interaction.pending", { thread: t.thread("thr_c"), interaction: card({ threadId: "thr_c" }) as never });
+    const items = await t.list();
+    expect(items).toHaveLength(3);
+    for (const item of items) {
+      const closed = (await t.harness.behavior.callRpc("items_dismiss", { id: item.id })) as Item;
+      expect(closed.closeReason).toBe("dismissed");
+    }
+    expect(tool.source).toBe("tool");
+    expect(t.sends()).toHaveLength(0);
+    expect(t.calls("threads.interactions.cancel")).toHaveLength(1);
+  });
+
+  it("rejects with a reason: stores an example, tells the source and the feedback thread", async () => {
+    const t = await setup({ settings: feedback });
+    const item = await toolItem(t);
+    await expect(t.harness.behavior.callRpc("items_reject", { id: item.id, reason: " " })).rejects.toThrow();
+
+    const closed = (await t.harness.behavior.callRpc("items_reject", {
+      id: item.id,
+      reason: "A tip, not an ask. Token sk-abcdef1234567890",
+    })) as Item;
+    expect(closed).toMatchObject({ status: "closed", closeReason: "rejected" });
+
+    const { examples } = (await t.harness.behavior.callRpc("examples_list", null)) as {
+      examples: { id: string; question: string; reason: string; source: string; kind: string }[];
+    };
+    expect(examples).toHaveLength(1);
+    expect(examples[0]).toMatchObject({ question: "Check the dashboard later?", source: "tool", kind: "do" });
+    expect(examples[0]!.reason).toBe("A tip, not an ask. Token [redacted]");
+
+    expect(t.sends().map((send) => send.threadId)).toEqual(["thr_a", "thr_feedback"]);
+    expect(t.sentText(0)).toContain(`[Inbox] The user rejected ${item.id} as not an inbox item`);
+    expect(t.sentText(0)).toContain("Reason: A tip, not an ask.");
+    expect(t.sentText(1)).toContain(`labeled example ${examples[0]!.id}`);
+    expect(t.sentText(1)).toContain("@thread:thr_a");
+  });
+
+  it("masks a quoted JSON password in the stored excerpt", async () => {
+    const t = await setup();
+    await t.harness.behavior.callAgentTool(
+      TOOL_NAME,
+      { kind: "do", question: "Log in?", context: '{"password": "x", "user": "ops"} token=demo,tail secret="a\\"b" pwd=one,token="two" password=\'demo\\\'' },
+      { threadId: "thr_a" },
+    );
+    const [item] = await t.list();
+    await t.harness.behavior.callRpc("items_reject", { id: item!.id, reason: "not an ask" });
+    const { examples } = (await t.harness.behavior.callRpc("examples_list", null)) as { examples: { excerpt: string }[] };
+    expect(examples[0]!.excerpt).toBe('{"password": [redacted]');
+  });
+
+  it("masks all text after a secret key, whatever the value format", () => {
+    for (const input of [
+      'password="line one\\\nline two"',
+      "password=' token=abc\\",
+      "password: 'demo''tail' user: ops",
+      'password=one\\ two',
+      "PASSWORD=one two",
+      "https://example.test/?password=one,part=two",
+    ]) {
+      expect(redactSecrets(input)).toMatch(/^(?:https:\/\/example\.test\/\?)?(?:password|PASSWORD)(?:=|: )\[redacted\]$/);
+    }
+    expect(redactSecrets('[{"password":"one"},{"token": "two"}]')).toBe('[{"password":[redacted]');
+    expect(redactSecrets("Deploy it. token: ")).toBe("Deploy it. token: ");
+    expect(redactSecrets("password=\u00a0")).toBe("password=[redacted]");
+    expect(redactSecrets('{"password"\r\n: "demo"}')).toBe('{"password"\r\n: [redacted]');
+    expect(redactSecrets("pwd" + "😀".repeat(21) + "=demo")).not.toContain("demo");
+    expect(redactSecrets("copy_glpat-ABCDEFGHIJKLMNOPQRSTUVWXYZ0.01.08abcdefg x")).toBe("copy_[redacted] x");
+    expect(redactSecrets('["Bearer abc.sk-abcdefgh.xyz", "Bearer abc1234 x"]')).toBe('["Bearer [redacted]');
+    expect(redactSecrets("a risk-assessment plan")).toBe("a risk-assessment plan");
+    expect(redactSecrets("Bearer Bearer example123")).toBe("Bearer [redacted]");
+    expect(redactSecrets("glpat-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.01.08abcdefg x")).toBe("[redacted] x");
+    for (const input of ["api key: demo", "ACCESS_TOKEN=demo", "client_secret: demo", "DB_PASSWORD_HASH=demo", "Authorization: Basic demo", '{"passwordé":"demo"}', '{"password\\u005fhash":"demo"}', "https://example.test/?password%5Fhash=demo", "`token`: demo", "“token”: demo", "?token%3Ddemo"]) {
+      expect(redactSecrets(input)).toMatch(/(?:[:=]|%3D) ?\[redacted\]$/);
+    }
+    expect(redactSecrets("Bearer\npassword=demo")).not.toContain("demo");
+    expect(redactSecrets("Bearer\nabcdefgh1234")).toBe("Bearer\n[redacted]");
+    expect(redactSecrets("https://example.test/?password=\u00a0demo")).toBe("https://example.test/?password=[redacted]");
+  });
+
+  it("stores no example when the card settled in its thread first", async () => {
+    const t = await setup({ settings: feedback });
+    await t.harness.behavior.emitThreadEvent("interaction.pending", { thread: t.thread("thr_a"), interaction: card() as never });
+    const [item] = await t.list();
+    t.harness.sdk.stub("threads.interactions.cancel", async () => {
+      throw new Error("already resolved");
+    });
+    t.harness.sdk.stub("threads.interactions.get", async () => card({ status: "resolved" }));
+    const closed = (await t.harness.behavior.callRpc("items_reject", { id: item!.id, reason: "noise" })) as Item;
+    expect(closed.closeReason).toBe("card-settled");
+    expect(((await t.harness.behavior.callRpc("examples_list", null)) as { examples: unknown[] }).examples).toEqual([]);
+    expect(t.sends()).toHaveLength(0);
+  });
+
+  it("says in the CLI when a card settled before the reject", async () => {
+    const t = await setup();
+    await t.harness.behavior.emitThreadEvent("interaction.pending", { thread: t.thread("thr_a"), interaction: card() as never });
+    const [item] = await t.list();
+    t.harness.sdk.stub("threads.interactions.cancel", async () => {
+      throw new Error("already resolved");
+    });
+    t.harness.sdk.stub("threads.interactions.get", async () => card({ status: "resolved" }));
+    const run = await t.harness.behavior.runCli(["reject", item!.id, "--reason", "noise"]);
+    expect(run.stdout).toBe(`${item!.id} had already closed (card-settled); no example stored.\n`);
+  });
+
+  it("says so when the feedback thread is not told, and keeps the rejection", async () => {
+    const t = await setup({ settings: feedback });
+    const item = await toolItem(t);
+    t.harness.sdk.stub("threads.send", async ({ threadId }: { threadId: string }) => {
+      if (threadId === "thr_feedback") throw new Error("thread is archived");
+      return {};
+    });
+    await expect(t.harness.behavior.callRpc("items_reject", { id: item.id, reason: "noise" })).rejects.toThrow(
+      /stored the example .*feedback thread thr_feedback/,
+    );
+    const stored = (await t.harness.behavior.callRpc("items_get", { id: item.id })) as Item;
+    expect(stored.closeReason).toBe("rejected");
+    expect(((await t.harness.behavior.callRpc("examples_list", null)) as { examples: unknown[] }).examples).toHaveLength(1);
+  });
+
+  it("tells only the feedback thread about a rejected detected item", async () => {
+    const t = await setup({ settings: { ...key, ...feedback } });
+    t.detect.mockResolvedValueOnce(result({
+      outcome: "asks",
+      passTwoRan: true,
+      asks: [{ kind: "do", question: "Smoke test the site", options: null, recommendation: null, context: null, excerpt: "smoke test it", repeatOfItemId: null }],
+    }));
+    await t.idle("thr_b", "Later, smoke test it.");
+    const [item] = await t.list();
+    await t.harness.behavior.callRpc("items_reject", { id: item!.id, reason: "a future check" });
+    expect(t.sends().map((send) => send.threadId)).toEqual(["thr_feedback"]);
+  });
+
+  it("feeds the newest examples, one per question and capped, to detection and agents", async () => {
+    const t = await setup({ settings: key });
+    for (let index = 0; index < 12; index++) {
+      t.clock.now += 1000;
+      const item = await toolItem(t, `Question ${index}?`);
+      await t.harness.behavior.callRpc("items_reject", { id: item.id, reason: `reason ${index}` });
+    }
+    t.clock.now += 1000;
+    const again = await toolItem(t, "Question 11?");
+    await t.harness.behavior.callRpc("items_reject", { id: again.id, reason: "reason 11 again" });
+
+    await t.idle("thr_z", "All done.");
+    const examples = t.detect.mock.calls[0]![0].rejectedExamples!;
+    expect(examples).toHaveLength(10);
+    expect(examples[0]).toMatchObject({ question: "Question 11?", reason: "reason 11 again" });
+    expect(examples.filter((example) => example.question === "Question 11?")).toHaveLength(1);
+    expect(examples.at(-1)!.question).toBe("Question 2?");
+
+    const instructions = t.harness.inspection.registrations.instructionProvider!({ threadId: "thr_new", projectId: "proj_1" })!;
+    expect(instructions).toContain(INSTRUCTIONS);
+    expect(instructions).toContain('The user rejected these inbox items. Do not send items like them:\n- do (tool): "Question 11?". Reason: reason 11 again');
+    expect(instructions).not.toContain('"Question 1?"');
+
+    // A live session keeps its first instructions, so the tool result carries
+    // the examples once per thread, even after the provider ran again.
+    const first = await t.harness.behavior.callAgentTool(TOOL_NAME, { kind: "do", question: "New one?" }, { threadId: "thr_new" });
+    const second = await t.harness.behavior.callAgentTool(TOOL_NAME, { kind: "do", question: "Other one?" }, { threadId: "thr_new" });
+    expect(JSON.stringify(first)).toContain("The user rejected these inbox items");
+    expect(JSON.stringify(second)).not.toContain("The user rejected these inbox items");
+  });
+
+  it("dismisses, rejects, lists, and deletes examples from the CLI", async () => {
+    const t = await setup();
+    const first = await toolItem(t, "First?");
+    const second = await toolItem(t, "Second?");
+    expect((await t.harness.behavior.runCli(["dismiss", first.id])).stdout).toBe(`Dismissed ${first.id}.\n`);
+    expect((await t.harness.behavior.runCli(["reject", second.id])).exitCode).not.toBe(0);
+    const rejected = await t.harness.behavior.runCli(["reject", second.id, "--reason", "smoke test, please ignore", "--json"]);
+    expect(JSON.parse(rejected.stdout)).toEqual({ id: second.id, status: "closed", closeReason: "rejected" });
+    expect((await t.harness.behavior.runCli(["reject", second.id, "--reason", "again"])).exitCode).not.toBe(0);
+
+    const [example] = JSON.parse((await t.harness.behavior.runCli(["examples", "list", "--json"])).stdout) as { id: string; reason: string }[];
+    expect(example!.reason).toBe("smoke test, please ignore");
+    expect((await t.harness.behavior.runCli(["examples", "delete", example!.id])).exitCode).toBe(0);
+    expect((await t.harness.behavior.runCli(["examples", "list"])).stdout).toBe("No rejected examples.\n");
+    expect((await t.harness.behavior.runCli(["examples", "delete", example!.id])).exitCode).not.toBe(0);
+  });
+});
+
 describe("card mirror", () => {
   it("mirrors a pending card into one item with parsed fields", async () => {
     const t = await setup();
@@ -440,7 +640,7 @@ describe("inbox_ask", () => {
       ref: "ENG-1",
     };
     const first = await t.harness.behavior.callAgentTool(TOOL_NAME, input, { threadId: "thr_a" });
-    expect(String(first)).toMatch(/Added to the user's inbox as inb_\w+/);
+    expect(String(first)).toMatch(/Added to the user's inbox as inb_[\w-]+/);
     expect(t.pings()).toEqual([
       expect.objectContaining({
         pluginId: PUSH_PLUGIN_ID,
@@ -746,13 +946,12 @@ describe("source message", () => {
 });
 
 describe("detection", () => {
-  const key = { openaiApiKey: "sk-test-key" };
 
   it("logs a turn with no ask and creates nothing", async () => {
     const t = await setup({ settings: key });
     await t.idle("thr_a", "All done.");
     expect(t.detect).toHaveBeenCalledWith(
-      { threadId: "thr_a", reply: "All done.", openItems: [] },
+      { threadId: "thr_a", reply: "All done.", openItems: [], rejectedExamples: [] },
       expect.anything(),
     );
     expect(await t.list()).toHaveLength(0);

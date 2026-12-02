@@ -330,6 +330,29 @@ describe("page", () => {
     expect(alert.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
+  it("rejects only with a reason, typed in the reject box", async () => {
+    const tool = item({ readAt: NOW });
+    const slot = renderSlot(panel, { subPath: tool.id }, {
+      rpc: {
+        ...rpcFor([tool]),
+        items_reject: (input) => ({ ...tool, id: idOf(input), status: "closed", closeReason: "rejected" }),
+      },
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Reject" }));
+    const box = screen.getByRole("textbox", { name: "Reason to reject" });
+    const buttons = () => screen.getAllByRole("button", { name: "Reject" });
+    const submit = buttons().at(-1) as HTMLButtonElement;
+    expect(submit.disabled).toBe(true);
+    // e types into the box; it does not dismiss.
+    fireEvent.keyDown(box, { key: "e" });
+    expect(callsTo(slot, "items_dismiss")).toEqual([]);
+    fireEvent.change(box, { target: { value: "  A status report  " } });
+    fireEvent.click(buttons().at(-1)!);
+    await waitFor(() =>
+      expect(callsTo(slot, "items_reject")).toEqual([{ id: tool.id, reason: "A status report" }]),
+    );
+  });
+
   it("dismisses with e, but not while typing in the reply box or with a modifier", async () => {
     const tool = item({ readAt: NOW });
     const slot = renderSlot(panel, { subPath: tool.id }, {

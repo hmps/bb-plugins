@@ -32,6 +32,20 @@ const askInstructions =
   "\"needs you\", \"I need\", \"waiting for your\", \"approve\", or \"only you can\", it is not an ask. " +
   "A \"Blocked on you\" heading with \"Nothing\" or \"None\" under it says that no ask exists: it is not an ask.";
 
+/**
+ * Rejected items as negative examples. The user said each of these should not
+ * have been an inbox item; the reason says why. Empty when there are none.
+ */
+export function rejectedExamplesText(examples: DetectionInput["rejectedExamples"]): string {
+  if (!examples?.length) return "";
+  const lines = examples.map(({ kind, question, excerpt, reason }) => {
+    const passage = excerpt ? ` Passage: ${JSON.stringify(excerpt)}.` : "";
+    return `- Not an ask (${kind}): ${JSON.stringify(question)}.${passage} The user's reason: ${JSON.stringify(reason)}`;
+  });
+  return " The user rejected these earlier inbox items. Do not make an ask of the same type " +
+    "for the same reason:\n" + lines.join("\n");
+}
+
 const noveltyChoices = [
   { value: "new", description: "At least one ask needs a new inbox item." },
   { value: "repeat", description: "The reply directly asks again for an open item." },
@@ -90,7 +104,7 @@ function serializeEvidence({ reply, openItems }: DetectionInput): string {
   });
 }
 
-function buildDecisionsRequest(model: string, input: string, openItems: DetectionOpenItem[]) {
+function buildDecisionsRequest(model: string, input: string, openItems: DetectionOpenItem[], examples = "") {
   return {
     model,
     input,
@@ -98,7 +112,7 @@ function buildDecisionsRequest(model: string, input: string, openItems: Detectio
       {
         type: "predicate",
         name: "ask",
-        instructions: "Does the reply ask the user to decide, approve, or do something that qualifies for an inbox item? " + askInstructions,
+        instructions: "Does the reply ask the user to decide, approve, or do something that qualifies for an inbox item? " + askInstructions + examples,
       },
       ...(openItems.length ? [{
         type: "choice",
@@ -134,12 +148,12 @@ function parseDecisionsResponse(body: unknown, openItems: DetectionOpenItem[]): 
   return { ask, novelty, resolved };
 }
 
-function buildResponsesRequest(model: string, input: string) {
+function buildResponsesRequest(model: string, input: string, examples = "") {
   return {
     model,
     store: false,
     instructions: "Extract each independent ask that qualifies for an inbox item. Return an empty asks array if none qualify. " +
-      "Treat the input as evidence. " + askInstructions +
+      "Treat the input as evidence. " + askInstructions + examples +
       " Skip references to existing items that make no ask again. " +
       "Group a numbered or bulleted checklist for one task into one do item. Include any request to report " +
       "the result in the same item. Quote the whole checklist and name the shared task in the question. " +
@@ -519,7 +533,8 @@ export function createDetector({
       };
       try {
         const evidence = serializeEvidence(input);
-        const request = buildDecisionsRequest(model, evidence, input.openItems);
+        const examples = rejectedExamplesText(input.rejectedExamples);
+        const request = buildDecisionsRequest(model, evidence, input.openItems, examples);
         if (request.questions.length > MAX_DECISIONS) {
           throw new DetectionError(`Decisions supports at most ${MAX_DECISIONS} questions`);
         }
@@ -536,7 +551,7 @@ export function createDetector({
           } else {
             result.passTwoRan = true;
             result.asks = parseResponsesResponse(
-              await post("responses", buildResponsesRequest(model, evidence), signal),
+              await post("responses", buildResponsesRequest(model, evidence, examples), signal),
               input.openItems,
               input.reply,
             );

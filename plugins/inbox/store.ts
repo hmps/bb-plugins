@@ -13,6 +13,7 @@ import {
   type Item,
   type ItemKind,
   type ItemSource,
+  type RejectedExample,
 } from "./contract";
 
 type Db = Database.Database;
@@ -69,7 +70,45 @@ const SCHEMA = [
      duration_ms INTEGER NOT NULL,
      error TEXT
    )`,
+  `CREATE TABLE IF NOT EXISTS rejected_examples (
+     id TEXT PRIMARY KEY,
+     item_id TEXT NOT NULL,
+     source TEXT NOT NULL,
+     kind TEXT NOT NULL,
+     question TEXT NOT NULL,
+     question_norm TEXT NOT NULL,
+     excerpt TEXT,
+     reason TEXT NOT NULL,
+     created_at INTEGER NOT NULL
+   )`,
+  `CREATE INDEX IF NOT EXISTS rejected_examples_created ON rejected_examples (created_at)`,
 ];
+
+/**
+ * Masks tokens that look like credentials: known key prefixes, bearer
+ * tokens, `key=value` secrets, and long unbroken base64 or hex runs.
+ * Examples go into prompts, so they must not carry secrets. A secret key is
+ * any name that holds a secret word, such as `api key`, `access_token`, or
+ * `PASSWORD_HASH`. Up to 40 characters of the same line (quotes, escapes,
+ * other letters, then any whitespace) may stand between the secret word and
+ * its `:` or `=` (also URL-encoded). All the text after the separator and its spaces or
+ * tabs is masked: value formats (shell, JSON, YAML, .env, URLs) differ too
+ * much to find where a value ends. This mask runs first, so no
+ * other mask can take part of the key away. All the text after `Bearer` and
+ * whitespace is masked the same way. A token with a known prefix and a long
+ * run are masked up to the next whitespace.
+ */
+export function redactSecrets(text: string): string {
+  const key = /(?:(?:api|access|private)[_\s-]?key|token|secret|passw(?:or)?d|passphrase|pwd|credential|authorization)[^\r\n]{0,40}?\s*(?:[:=]|%3[ad])[ \t]*/iu.exec(text);
+  if (key) {
+    const end = key.index + key[0].length;
+    if (end < text.length) text = `${text.slice(0, end)}[redacted]`;
+  }
+  return text
+    .replace(/\b(Bearer\s+)\S[\s\S]*/i, "$1[redacted]")
+    .replace(/[A-Za-z0-9+/_-]{40,}\S*/g, "[redacted]")
+    .replace(/(?<![A-Za-z0-9])(?:sk|pk|rk|ghp|gho|ghs|ghu|github_pat|xox[abpr]|glpat|AKIA)[-_A-Za-z0-9]{8,}\S*/g, "[redacted]");
+}
 
 /** Creates the tables when they do not exist. Safe to run on every load. */
 export function initStore(db: Db): void {
@@ -87,6 +126,11 @@ export function initStore(db: Db): void {
 /** "inb_" + 10 url-safe random characters. */
 export function newItemId(): string {
   return `inb_${randomBytes(8).toString("base64url").slice(0, 10)}`;
+}
+
+/** "rej_" + 10 url-safe random characters. */
+export function newExampleId(): string {
+  return `rej_${randomBytes(8).toString("base64url").slice(0, 10)}`;
 }
 
 /** Lowercase, collapse whitespace, drop trailing punctuation. Used for repeats. */
@@ -552,7 +596,88 @@ export function createStore(
     }));
   }
 
+  interface ExampleRow {
+    id: string;
+    item_id: string;
+    source: string;
+    kind: string;
+    question: string;
+    excerpt: string | null;
+    reason: string;
+    created_at: number;
+  }
+  const toExample = (row: ExampleRow): RejectedExample => ({
+    id: row.id,
+    itemId: row.item_id,
+    source: row.source as ItemSource,
+    kind: row.kind as ItemKind,
+    question: row.question,
+    excerpt: row.excerpt,
+    reason: row.reason,
+    createdAt: row.created_at,
+  });
+
+  /**
+   * Stores a rejected item as a labeled example: its question, kind,
+   * source, a short excerpt (source passage, else context), and the reason.
+   * Text is scrubbed of secret-like tokens.
+   */
+  function addExample(item: Item, reason: string): RejectedExample {
+    const id = newExampleId();
+    const question = clip(redactSecrets(item.question), LIMITS.question);
+    const passage = item.excerpt ?? item.context;
+    db.prepare(
+      `INSERT INTO rejected_examples
+         (id, item_id, source, kind, question, question_norm, excerpt, reason, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      id,
+      item.id,
+      item.source,
+      item.kind,
+      question,
+      normalizeQuestion(question),
+      clipOrNull(passage === null ? null : redactSecrets(passage), LIMITS.exampleExcerpt),
+      clip(redactSecrets(reason.trim()), LIMITS.rejectReason),
+      now(),
+    );
+    return toExample(db.prepare(`SELECT * FROM rejected_examples WHERE id = ?`).get(id) as ExampleRow);
+  }
+
+  /** Every stored example, newest first. */
+  function listExamples(): RejectedExample[] {
+    return (
+      db.prepare(`SELECT * FROM rejected_examples ORDER BY created_at DESC, rowid DESC`).all() as ExampleRow[]
+    ).map(toExample);
+  }
+
+  /** The newest examples, one per question, at most `limit`. For prompts. */
+  function promptExamples(limit: number): RejectedExample[] {
+    return (
+      db
+        .prepare(
+          `SELECT * FROM rejected_examples e
+            WHERE NOT EXISTS (
+              SELECT 1 FROM rejected_examples n
+               WHERE n.question_norm = e.question_norm
+                 AND (n.created_at > e.created_at OR (n.created_at = e.created_at AND n.rowid > e.rowid))
+            )
+            ORDER BY created_at DESC, rowid DESC
+            LIMIT ?`,
+        )
+        .all(limit) as ExampleRow[]
+    ).map(toExample);
+  }
+
+  function deleteExample(id: string): boolean {
+    return db.prepare(`DELETE FROM rejected_examples WHERE id = ?`).run(id).changes > 0;
+  }
+
   return {
+    addExample,
+    listExamples,
+    promptExamples,
+    deleteExample,
     wakeSnoozed,
     get,
     require,

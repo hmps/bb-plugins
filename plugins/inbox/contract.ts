@@ -45,7 +45,14 @@ export const LIMITS = {
   note: 2_000,
   /** Images pasted into one reply. */
   images: 10,
+  /** Why the user rejected an item. */
+  rejectReason: 500,
+  /** The excerpt a rejected example keeps. */
+  exampleExcerpt: 300,
 } as const;
+
+/** Rejected examples in one prompt (detection, agent guidance), newest first. */
+export const PROMPT_EXAMPLES = 10;
 
 // ---------------------------------------------------------------------------
 // Items
@@ -65,6 +72,7 @@ export const closeReasonSchema = z.enum([
   "answered-in-thread", // detection saw a user answer in the source thread
   "done", // the user clicked Done on a "do" item
   "dismissed", // the user dismissed it
+  "rejected", // the user rejected it: it should not have been an inbox item
   "handed", // handed to the thread's parent
   "archived", // its thread was archived or deleted
   "card-settled", // the card settled outside the inbox (answer in thread, card dismissed or expired)
@@ -164,6 +172,25 @@ export const itemSchema = z.object({
   excerpt: z.string().nullable(),
 });
 export type Item = z.infer<typeof itemSchema>;
+
+/**
+ * A labeled example: an item the user rejected, with the reason. Detection
+ * and agent guidance read these so the same mistake does not repeat. Never
+ * holds images, and its text is scrubbed of secret-like tokens.
+ */
+export const rejectedExampleSchema = z.object({
+  id: z.string(), // "rej_" + 10 url-safe chars
+  itemId: z.string(),
+  source: itemSourceSchema,
+  kind: itemKindSchema,
+  question: z.string(),
+  /** A short excerpt of the item (its source passage or context), or null. */
+  excerpt: z.string().nullable(),
+  reason: z.string(),
+  /** Epoch ms. */
+  createdAt: z.number(),
+});
+export type RejectedExample = z.infer<typeof rejectedExampleSchema>;
 
 // ---------------------------------------------------------------------------
 // CLI JSON (`bb inbox list --json`). Starbase pulls this. Keep it stable:
@@ -281,8 +308,29 @@ export const rpcContract = defineRpcContract({
     output: itemSchema,
   },
   items_unsnooze: { input: idInput, output: itemSchema },
-  /** Closes with "dismissed". A card is cancelled in its thread too. */
+  /**
+   * Closes with "dismissed" and sends no message. A card is cancelled in its
+   * thread, so the agent's waiting `request_decisions` call ends.
+   */
   items_dismiss: { input: idInput, output: itemSchema },
+  /**
+   * The item should not have been in the inbox. Closes with "rejected",
+   * stores a labeled example, tells the feedback thread, and sends the
+   * reason to the source thread of a card or tool item.
+   */
+  items_reject: {
+    input: idInput.extend({ reason: z.string().trim().min(1).max(LIMITS.rejectReason) }),
+    output: itemSchema,
+  },
+  /** Stored rejected examples, newest first. */
+  examples_list: {
+    input: z.null(),
+    output: z.object({ examples: z.array(rejectedExampleSchema) }),
+  },
+  examples_delete: {
+    input: z.object({ id: z.string().min(1).max(64) }),
+    output: z.object({ deleted: z.boolean() }),
+  },
   /** Sends the item to the source thread's parent and closes with "handed". */
   items_hand_to_parent: {
     input: idInput.extend({
@@ -329,6 +377,8 @@ export interface DetectionInput {
   /** The final reply of the turn, to the user. Never empty. */
   reply: string;
   openItems: DetectionOpenItem[];
+  /** Items the user rejected, as negative examples. At most PROMPT_EXAMPLES. */
+  rejectedExamples?: Pick<RejectedExample, "kind" | "question" | "excerpt" | "reason">[];
 }
 
 export interface DetectedAsk {
