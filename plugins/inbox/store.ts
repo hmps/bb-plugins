@@ -94,8 +94,9 @@ const SCHEMA = [
  * its `:` or `=` (also URL-encoded). All the text after the separator and its spaces or
  * tabs is masked: value formats (shell, JSON, YAML, .env, URLs) differ too
  * much to find where a value ends. This mask runs first, so no
- * other mask can take part of the key away. A Bearer value and a token with
- * a known prefix are masked up to the next whitespace.
+ * other mask can take part of the key away. All the text after `Bearer` and
+ * whitespace is masked the same way. A token with a known prefix is masked
+ * up to the next whitespace.
  */
 export function redactSecrets(text: string): string {
   const key = /(?:(?:api|access|private)[_\s-]?key|token|secret|passw(?:or)?d|passphrase|pwd|credential|authorization)[^\r\n]{0,40}?\s*(?:[:=]|%3[ad])[ \t]*/iu.exec(text);
@@ -104,9 +105,9 @@ export function redactSecrets(text: string): string {
     if (end < text.length) text = `${text.slice(0, end)}[redacted]`;
   }
   return text
-    .replace(/\b(Bearer\s+)\S+/gi, "$1[redacted]")
-    .replace(/(?<![A-Za-z0-9])(?:sk|pk|rk|ghp|gho|ghs|ghu|github_pat|xox[abpr]|glpat|AKIA)[-_A-Za-z0-9]{8,}\S*/g, "[redacted]")
-    .replace(/[A-Za-z0-9+/_-]{40,}={0,2}/g, "[redacted]");
+    .replace(/\b(Bearer\s+)\S[\s\S]*/i, "$1[redacted]")
+    .replace(/[A-Za-z0-9+/_-]{40,}={0,2}/g, "[redacted]")
+    .replace(/(?<![A-Za-z0-9])(?:sk|pk|rk|ghp|gho|ghs|ghu|github_pat|xox[abpr]|glpat|AKIA)[-_A-Za-z0-9]{8,}\S*/g, "[redacted]");
 }
 
 /** Creates the tables when they do not exist. Safe to run on every load. */
