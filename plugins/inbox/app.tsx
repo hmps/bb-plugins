@@ -466,6 +466,7 @@ const CLOSE_LABELS: Record<CloseReason, string> = {
   "answered-in-thread": "Answered in the thread",
   done: "Done",
   dismissed: "Dismissed",
+  rejected: "Rejected as not an inbox item",
   handed: "Handed to the parent thread",
   archived: "Thread archived",
   "card-settled": "Settled in the thread",
@@ -486,6 +487,78 @@ function PanelLabel({ children }: { children: ReactNode }) {
     <p className="px-4 pt-3 pb-1.5 text-xs font-medium text-muted-foreground">
       {children}
     </p>
+  );
+}
+
+/**
+ * Why the item should not be in the inbox. The reason is required: it is
+ * stored as a labeled example, so agents and detection stop making items
+ * like it.
+ */
+function RejectBox({
+  item,
+  busy,
+  run,
+  rpc,
+  onCancel,
+}: {
+  item: Item;
+  busy: boolean;
+  run: Run;
+  rpc: InboxRpc;
+  onCancel: () => void;
+}) {
+  const [text, setText] = useState("");
+  const reason = text.trim();
+  const canSend = !busy && reason !== "";
+  const send = () => {
+    if (!canSend) return;
+    void run("Rejected; the inbox learns from the reason", () =>
+      rpc.call("items_reject", { id: item.id, reason }),
+      "header",
+    );
+  };
+  return (
+    <div className="mt-4 overflow-hidden rounded-xl border border-border transition-colors duration-150 focus-within:bg-surface-raised focus-within:ring-1 focus-within:ring-ring focus-within:ring-inset">
+      <PanelLabel>Why should this not be in the inbox?</PanelLabel>
+      <textarea
+        aria-label="Reason to reject"
+        value={text}
+        rows={2}
+        maxLength={500}
+        autoFocus
+        placeholder="For example: a status report, not a question for me"
+        onChange={(event) => setText(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            event.preventDefault();
+            onCancel();
+          } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+            event.preventDefault();
+            send();
+          }
+        }}
+        className="block field-sizing-content min-h-14 w-full resize-y bg-transparent px-4 py-1 text-sm leading-relaxed placeholder:text-muted-foreground/80 focus-visible:outline-none"
+      />
+      <div className="flex items-center justify-end gap-3 px-4 pt-1 pb-3">
+        <span className="mr-auto text-[11px] text-muted-foreground">
+          {item.source === "detected"
+            ? "Detection learns from the reason."
+            : "The agent and detection learn from the reason."}
+        </span>
+        <Button size="sm" variant="ghost" disabled={busy} onClick={onCancel}>
+          Cancel
+        </Button>
+        <Button
+          size="sm"
+          variant={canSend ? "default" : "outline"}
+          disabled={!canSend}
+          onClick={send}
+        >
+          Reject
+        </Button>
+      </div>
+    </div>
   );
 }
 
@@ -1140,7 +1213,11 @@ function ItemView({
     });
   }, [id, listed, rpc]);
 
-  useEffect(() => setFailure(null), [id]);
+  const [rejecting, setRejecting] = useState(false);
+  useEffect(() => {
+    setFailure(null);
+    setRejecting(false);
+  }, [id]);
 
   const run: Run = async (confirmation, action, place = "answer") => {
     setBusy(true);
@@ -1352,6 +1429,16 @@ function ItemView({
                   variant="ghost"
                   disabled={busy}
                   className="text-muted-foreground"
+                  aria-expanded={rejecting}
+                  onClick={() => setRejecting((open) => !open)}
+                >
+                  Reject
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy}
+                  className="text-muted-foreground"
                   aria-keyshortcuts="E"
                   onClick={dismiss}
                 >
@@ -1367,6 +1454,15 @@ function ItemView({
             <p role="alert" className="mt-3 text-sm text-destructive">
               {failure.text}
             </p>
+          )}
+          {rejecting && !closed && (
+            <RejectBox
+              item={item}
+              busy={busy}
+              run={run}
+              rpc={rpc}
+              onCancel={() => setRejecting(false)}
+            />
           )}
           <h1 className="mt-4 text-[22px] leading-[1.3] font-semibold tracking-[-0.02em] text-balance text-foreground break-words">
             {item.question}
