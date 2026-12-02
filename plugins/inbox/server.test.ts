@@ -308,13 +308,13 @@ describe("dismiss and reject", () => {
     const t = await setup();
     await t.harness.behavior.callAgentTool(
       TOOL_NAME,
-      { kind: "do", question: "Log in?", context: '{"password": "x", "user": "ops"} token=demo,tail secret="a\\"b" pwd=one,token="two"' },
+      { kind: "do", question: "Log in?", context: '{"password": "x", "user": "ops"} token=demo,tail secret="a\\"b" pwd=one,token="two" password=\'demo\\\'' },
       { threadId: "thr_a" },
     );
     const [item] = await t.list();
     await t.harness.behavior.callRpc("items_reject", { id: item!.id, reason: "not an ask" });
     const { examples } = (await t.harness.behavior.callRpc("examples_list", null)) as { examples: { excerpt: string }[] };
-    expect(examples[0]!.excerpt).toBe('{"password": [redacted], "user": "ops"} token=[redacted] secret=[redacted] pwd=[redacted],token=[redacted]');
+    expect(examples[0]!.excerpt).toBe('{"password": [redacted], "user": "ops"} token=[redacted] secret=[redacted] pwd=[redacted],token=[redacted] password=[redacted]');
   });
 
   it("stores no example when the card settled in its thread first", async () => {
