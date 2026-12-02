@@ -89,6 +89,24 @@ describe("inbox detection", () => {
     expect(extractionRequest.instructions).toContain("Return an empty asks array if none qualify");
   });
 
+  it("puts rejected examples into both passes as negatives", async () => {
+    const { detect, fetch, input } = setup("Which region should we use? I suggest EU.");
+    input.rejectedExamples = [
+      { kind: "do", question: "Check the dashboard later", excerpt: "later, check it", reason: "a tip, not an ask" },
+    ];
+    fetch
+      .mockResolvedValueOnce(Response.json({ answers: [predicate("ask", 0.9)] }))
+      .mockResolvedValueOnce(extraction([]));
+    await detect(input);
+    const [classification, extractionRequest] = fetch.mock.calls.map(([, request]) =>
+      JSON.parse(String(request?.body)));
+    for (const instructions of [classification.questions[0].instructions, extractionRequest.instructions]) {
+      expect(instructions).toContain("The user rejected these earlier inbox items");
+      expect(instructions).toContain('"Check the dashboard later"');
+      expect(instructions).toContain('"a tip, not an ask"');
+    }
+  });
+
   it("keeps a new CI Desk approval even when the reply also reminds the user", async () => {
     const question = "May I add the MSI runners to the CI pool now?";
     const reply = "Reminder: the Iron Phoenix readback steps are in chat. " + question;

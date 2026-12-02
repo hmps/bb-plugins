@@ -33,6 +33,7 @@ import {
   ITEMS_CHANGED,
   LIMITS,
   PLUGIN_ID,
+  PROMPT_EXAMPLES,
   PUSH_METHOD,
   PUSH_PLUGIN_ID,
   TOOL_NAME,
@@ -52,6 +53,7 @@ import {
   type Item,
   type ItemKind,
   type ItemsChanged,
+  type RejectedExample,
 } from "./contract";
 import { createDetector as defaultCreateDetector } from "./detection";
 import { clip, createStore, type NewItem, type ThreadSnapshot } from "./store";
@@ -226,8 +228,36 @@ export function doneMessage(item: Item, note: string | undefined): string {
   return note ? `[Inbox] Done: ${item.question}\n\n${note}` : `[Inbox] Done: ${item.question}`;
 }
 
-export function dismissMessage(item: Item): string {
-  return `[Inbox] The user dismissed ${item.id}: ${item.question}. Continue with your best judgement.`;
+/** To the source thread of a rejected card or tool item. */
+export function rejectMessage(item: Item, reason: string): string {
+  return `[Inbox] The user rejected ${item.id} as not an inbox item: ${item.question}\n\nReason: ${reason}\n\nDo not wait for an answer and do not ask again. Continue with your best judgement, and do not send items like this to the inbox.`;
+}
+
+/** To the feedback thread, so the inbox rules can improve. */
+export function feedbackMessage(item: Item, example: RejectedExample): string {
+  const lines = [
+    `[Inbox] The user rejected an inbox item. Stored as labeled example ${example.id}; detection and agent guidance now use it.`,
+    "",
+    `Source: ${item.source} (${item.kind}) in @thread:${item.threadId}`,
+    `Question: ${example.question}`,
+    `Reason: ${example.reason}`,
+  ];
+  if (example.excerpt) lines.push(`Excerpt: ${example.excerpt}`);
+  lines.push(
+    "",
+    "If one example is not enough, change the inbox rules (plugins/inbox in hmps/bb-plugins).",
+    `List the examples with \`bb inbox examples list\`. Remove a wrong one with \`bb inbox examples delete ${example.id}\`.`,
+  );
+  return lines.join("\n");
+}
+
+/** One line per example, for agent guidance. Empty when there are none. */
+export function examplesGuidance(examples: readonly RejectedExample[]): string {
+  if (examples.length === 0) return "";
+  const lines = examples.map(
+    (example) => `- ${example.kind} (${example.source}): "${clip(example.question, 160)}". Reason: ${clip(example.reason, 240)}`,
+  );
+  return `The user rejected these inbox items. Do not send items like them:\n${lines.join("\n")}`;
 }
 
 export function handMessage(item: Item, note: string | undefined): string {
@@ -298,6 +328,13 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
         label: "Pings",
         description: "Push one notification per new item, and one daily nudge while items are open.",
         default: true,
+      },
+      feedbackThreadId: {
+        type: "string",
+        label: "Feedback thread",
+        description:
+          "Thread id (thr_…) that gets each rejected item and its reason, to improve the inbox rules. Empty: no message.",
+        default: "",
       },
       nudgeHour: {
         type: "number",
@@ -777,6 +814,7 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
           {
             threadId: thread.id,
             reply,
+            rejectedExamples: store.promptExamples(PROMPT_EXAMPLES),
             openItems: openItems.map((item) => ({
               id: item.id,
               kind: item.kind,
@@ -967,10 +1005,48 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
           if (settled) return settled;
           throw error;
         }
-      } else if (item.source === "tool") {
-        await sendToThread(item.threadId, dismissMessage(item));
       }
+      // No message: a dismiss only removes the item. A cancelled card ends the
+      // agent's waiting request_decisions call with the decisions plugin's
+      // own "dismissed" result.
       return closeItem(item.id, "dismissed");
+    }
+
+    async function rejectItemUnlocked(id: string, reason: string): Promise<Item> {
+      const item = liveItem(id);
+      const cleanReason = reason.trim();
+      if (cleanReason === "") refuse("invalid", "give a reason");
+      if (item.source === "card" && item.card) {
+        try {
+          await bb.sdk.threads.interactions.cancel({
+            threadId: item.threadId,
+            interactionId: item.card.interactionId,
+          });
+        } catch (error) {
+          const settled = await refreshCard(item);
+          if (!settled) throw error;
+        }
+      }
+      const example = store.addExample(item, cleanReason);
+      const closed = closeItem(item.id, "rejected", example.reason);
+      // A detected item came from the detector, not from an ask by the agent:
+      // the agent waits on nothing, and a message would start a new turn.
+      if (item.source !== "detected") {
+        try {
+          await sendToThread(item.threadId, rejectMessage(item, example.reason));
+        } catch (error) {
+          bb.log.warn(`reject ${item.id}: source thread not told: ${errorMessage(error)}`);
+        }
+      }
+      const feedback = (await settings.get()).feedbackThreadId.trim();
+      if (feedback) {
+        try {
+          await sendToThread(feedback, feedbackMessage(item, example));
+        } catch (error) {
+          bb.log.warn(`reject ${item.id}: feedback thread ${feedback} not told: ${errorMessage(error)}`);
+        }
+      }
+      return closed;
     }
 
     async function handToParentUnlocked(id: string, note: string | undefined): Promise<Item> {
@@ -1003,6 +1079,7 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
     const answerItem = (input: Parameters<typeof answerItemUnlocked>[0]) => exclusive(input.id, () => answerItemUnlocked(input));
     const doneItem = (id: string, note: string | undefined) => exclusive(id, () => doneItemUnlocked(id, note));
     const dismissItem = (id: string) => exclusive(id, () => dismissItemUnlocked(id));
+    const rejectItem = (id: string, reason: string) => exclusive(id, () => rejectItemUnlocked(id, reason));
     const handToParent = (id: string, note: string | undefined) => exclusive(id, () => handToParentUnlocked(id, note));
 
     function closeById(id: string, reason: string | undefined): Item {
@@ -1109,11 +1186,27 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
         const receipt = status === "bumped"
           ? `Already in the user's inbox as ${item.id} (asked ${item.askCount} times). Bumped the item.`
           : `Added to the user's inbox as ${item.id}.`;
-        return `${receipt} The answer will go to thread ${item.threadId}. Do not ask again.`;
+        return `${receipt} The answer will go to thread ${item.threadId}. Do not ask again.${unseenGuidance(threadId)}`;
       },
     });
 
-    bb.agents.contributeInstructions(() => INSTRUCTIONS);
+    // A live session keeps the instructions it started with, so the tool
+    // result carries examples that the thread has not seen yet, once.
+    const seenExample = new Map<string, string>();
+    function unseenGuidance(threadId: string): string {
+      const examples = store.promptExamples(PROMPT_EXAMPLES);
+      const newest = examples[0]?.id;
+      if (!newest || seenExample.get(threadId) === newest) return "";
+      seenExample.set(threadId, newest);
+      return `\n\n${examplesGuidance(examples)}`;
+    }
+
+    bb.agents.contributeInstructions(({ threadId }) => {
+      const examples = store.promptExamples(PROMPT_EXAMPLES);
+      if (examples[0]) seenExample.set(threadId, examples[0].id);
+      const guidance = examplesGuidance(examples);
+      return guidance ? `${INSTRUCTIONS}\n\n${guidance}` : INSTRUCTIONS;
+    });
 
     // -----------------------------------------------------------------------
     // RPC
@@ -1152,6 +1245,9 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
         return item;
       },
       items_dismiss: ({ id }) => dismissItem(id),
+      items_reject: ({ id, reason }) => rejectItem(id, reason),
+      examples_list: () => ({ examples: store.listExamples() }),
+      examples_delete: ({ id }) => ({ deleted: store.deleteExample(id) }),
       items_hand_to_parent: ({ id, note }) => handToParent(id, note),
       items_close: ({ id, reason }) => closeById(id, reason),
       async status() {
@@ -1163,6 +1259,23 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
     // CLI
 
     const json = { type: "boolean", description: "Print JSON" } as const;
+
+    /** Runs an item action for the CLI; an RPC refusal becomes a CLI error. */
+    async function cliAction(action: () => Promise<Item>): Promise<Item> {
+      try {
+        return await action();
+      } catch (error) {
+        if (error instanceof experimental_PluginRpcRefusal) {
+          throw new PluginCliError(error.message, { code: "refused" });
+        }
+        throw error;
+      }
+    }
+    function actionResult(item: Item, asJson: boolean | undefined, text: string) {
+      return asJson
+        ? { exitCode: 0, stdout: `${JSON.stringify({ id: item.id, status: item.status, closeReason: item.closeReason })}\n` }
+        : { exitCode: 0, stdout: `${text}\n` };
+    }
 
     bb.cli.register(
       defineCli({
@@ -1333,6 +1446,68 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
                 };
               }
               return { exitCode: 0, stdout: `Closed ${item.id}.\n` };
+            },
+          }),
+          dismiss: cliCommand({
+            summary: "Dismiss an inbox item; sends no message (a card is cancelled)",
+            positionals: [{ name: "id", description: "Item id (inb_…)", required: true }],
+            options: { json },
+            async run({ positionals, options }) {
+              const item = await cliAction(() => dismissItem(positionals.id));
+              return actionResult(item, options.json, `Dismissed ${item.id}.`);
+            },
+          }),
+          reject: cliCommand({
+            summary: "Reject an inbox item that should not be there, with the reason",
+            positionals: [{ name: "id", description: "Item id (inb_…)", required: true }],
+            options: {
+              json,
+              reason: {
+                type: "string",
+                required: true,
+                description: `Why it should not be an inbox item, at most ${LIMITS.rejectReason} characters`,
+              },
+            },
+            async run({ positionals, options }) {
+              const reason = options.reason.trim();
+              if (reason === "" || reason.length > LIMITS.rejectReason) {
+                throw new PluginCliError(`--reason: give 1-${LIMITS.rejectReason} characters`, { code: "invalid_input" });
+              }
+              const item = await cliAction(() => rejectItem(positionals.id, reason));
+              return actionResult(item, options.json, `Rejected ${item.id}; stored the reason as an example.`);
+            },
+          }),
+          "examples list": cliCommand({
+            summary: "List the rejected examples that detection and agents read (newest first)",
+            options: { json },
+            run({ options }) {
+              const examples = store.listExamples();
+              if (options.json) return { exitCode: 0, stdout: `${JSON.stringify(examples, null, 2)}\n` };
+              if (examples.length === 0) return { exitCode: 0, stdout: "No rejected examples.\n" };
+              const lines = examples.map(
+                (example) =>
+                  `${example.id}  ${new Date(example.createdAt).toISOString()}  ${example.source}/${example.kind}  ${clip(example.question, 100)}\n    reason: ${clip(example.reason, 200)}`,
+              );
+              return {
+                exitCode: 0,
+                stdout: `${lines.join("\n")}\n(The newest ${PROMPT_EXAMPLES}, one per question, go into prompts.)\n`,
+              };
+            },
+          }),
+          "examples delete": cliCommand({
+            summary: "Delete a rejected example",
+            positionals: [{ name: "id", description: "Example id (rej_…)", required: true }],
+            options: { json },
+            run({ positionals, options }) {
+              const deleted = store.deleteExample(positionals.id);
+              if (!deleted) {
+                throw new PluginCliError(`no example ${positionals.id}`, {
+                  code: "not_found",
+                  hint: "Run `bb inbox examples list` to see the ids.",
+                });
+              }
+              if (options.json) return { exitCode: 0, stdout: `${JSON.stringify({ id: positionals.id, deleted })}\n` };
+              return { exitCode: 0, stdout: `Deleted ${positionals.id}.\n` };
             },
           }),
           status: cliCommand({
