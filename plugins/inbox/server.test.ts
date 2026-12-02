@@ -331,6 +331,8 @@ describe("dismiss and reject", () => {
     }
     expect(redactSecrets('[{"password":"one"},{"token": "two"}]')).toBe('[{"password":[redacted]');
     expect(redactSecrets("Deploy it. token: ")).toBe("Deploy it. token: ");
+    expect(redactSecrets("Bearer\npassword=demo")).toBe("Bearer\npassword=[redacted]");
+    expect(redactSecrets("https://example.test/?password=\u00a0demo")).toBe("https://example.test/?password=[redacted]");
   });
 
   it("stores no example when the card settled in its thread first", async () => {
