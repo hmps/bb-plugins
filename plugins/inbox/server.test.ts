@@ -315,14 +315,22 @@ describe("dismiss and reject", () => {
     const [item] = await t.list();
     await t.harness.behavior.callRpc("items_reject", { id: item!.id, reason: "not an ask" });
     const { examples } = (await t.harness.behavior.callRpc("examples_list", null)) as { examples: { excerpt: string }[] };
-    expect(examples[0]!.excerpt).toBe('{"password": [redacted], "user": "ops"} token=[redacted] secret=[redacted] pwd=[redacted],token=[redacted] password=[redacted]');
+    expect(examples[0]!.excerpt).toBe('{"password": [redacted]');
   });
 
-  it("masks a quoted secret value across an escaped newline or a trailing backslash", () => {
-    expect(redactSecrets('password="line one\\\nline two"')).toBe("password=[redacted]");
-    expect(redactSecrets("password=' token=abc\\")).toBe("password=[redacted]");
-    expect(redactSecrets("password: 'demo''tail' user: ops")).toBe("password: [redacted] user: ops");
-    expect(redactSecrets('token="a"b\'c\' next')).toBe("token=[redacted] next");
+  it("masks all text after a secret key, whatever the value format", () => {
+    for (const input of [
+      'password="line one\\\nline two"',
+      "password=' token=abc\\",
+      "password: 'demo''tail' user: ops",
+      'password=one\\ two',
+      "PASSWORD=one two",
+      "https://example.test/?password=one,part=two",
+    ]) {
+      expect(redactSecrets(input)).toMatch(/^(?:https:\/\/example\.test\/\?)?(?:password|PASSWORD)(?:=|: )\[redacted\]$/);
+    }
+    expect(redactSecrets('[{"password":"one"},{"token": "two"}]')).toBe('[{"password":[redacted]');
+    expect(redactSecrets("Deploy it. token: ")).toBe("Deploy it. token: ");
   });
 
   it("stores no example when the card settled in its thread first", async () => {
