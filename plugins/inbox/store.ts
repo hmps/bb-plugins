@@ -89,16 +89,18 @@ const SCHEMA = [
  * tokens, `key=value` secrets, and long unbroken base64 or hex runs.
  * Examples go into prompts, so they must not carry secrets. A secret key is
  * any name that holds a secret word, such as `api key`, `access_token`, or
- * `PASSWORD_HASH`. After a secret key with `:` or `=`, the rest of the text is masked (all but spaces and tabs
- * right after the separator): value formats (shell, JSON, YAML, .env, URLs)
- * differ too much to find where a value ends. This mask runs first, so no
+ * `PASSWORD_HASH`. Up to 40 characters of the same line (quotes, escapes,
+ * other letters) may stand between the secret word and its `:` or `=`
+ * (also URL-encoded). All the text after the separator and its spaces or
+ * tabs is masked: value formats (shell, JSON, YAML, .env, URLs) differ too
+ * much to find where a value ends. This mask runs first, so no
  * other mask can take part of the key away.
  */
 export function redactSecrets(text: string): string {
-  const key = /(?:(?:api|access|private)[_\s-]?key|token|secret|passw(?:or)?d|passphrase|pwd|credential|authorization)[\w-]*["']?\s*[:=][ \t]*/i.exec(text);
+  const key = /(?:(?:api|access|private)[_\s-]?key|token|secret|passw(?:or)?d|passphrase|pwd|credential|authorization)[^\r\n]{0,40}?(?:[:=]|%3[ad])[ \t]*/i.exec(text);
   if (key) {
     const end = key.index + key[0].length;
-    if (/\S/.test(text.slice(end))) text = `${text.slice(0, end)}[redacted]`;
+    if (end < text.length) text = `${text.slice(0, end)}[redacted]`;
   }
   return text
     .replace(/\b(?:sk|pk|rk|ghp|gho|ghs|ghu|github_pat|xox[abpr]|glpat|AKIA)[-_A-Za-z0-9]{8,}/g, "[redacted]")
