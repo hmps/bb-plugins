@@ -321,6 +321,8 @@ describe("dismiss and reject", () => {
   it("masks a quoted secret value across an escaped newline or a trailing backslash", () => {
     expect(redactSecrets('password="line one\\\nline two"')).toBe("password=[redacted]");
     expect(redactSecrets("password=' token=abc\\")).toBe("password=[redacted]");
+    expect(redactSecrets("password: 'demo''tail' user: ops")).toBe("password: [redacted] user: ops");
+    expect(redactSecrets('token="a"b\'c\' next')).toBe("token=[redacted] next");
   });
 
   it("stores no example when the card settled in its thread first", async () => {

@@ -87,15 +87,17 @@ const SCHEMA = [
 /**
  * Masks tokens that look like credentials: known key prefixes, bearer
  * tokens, `key=value` secrets, and long unbroken base64 or hex runs.
- * Examples go into prompts, so they must not carry secrets. A quoted value
- * with no closing quote (such as a shell 'demo\' value) is masked to the end.
+ * Examples go into prompts, so they must not carry secrets. A secret value is
+ * read like a shell word: quoted and bare parts that touch make one value, and
+ * it ends at whitespace or at a comma that starts the next `key=value` pair.
+ * A quoted part with no closing quote is masked to the end of the text.
  */
 export function redactSecrets(text: string): string {
   return text
     .replace(/\b(?:sk|pk|rk|ghp|gho|ghs|ghu|github_pat|xox[abpr]|glpat|AKIA)[-_A-Za-z0-9]{8,}/g, "[redacted]")
     .replace(/\b(Bearer\s+)[-._~+/A-Za-z0-9]{8,}=*/gi, "$1[redacted]")
     .replace(
-      /\b((?:api[_-]?key|token|secret|password|passwd|pwd)["']?\s*[:=]\s*)(?:"(?:[^"\\]|\\(?:[\s\S]|$))*"?|'(?:[^'\\]|\\(?:[\s\S]|$))*'?|(?:[^\s"',]|,(?!\s*["']?[\w-]+["']?\s*[:=]))+)/gi,
+      /\b((?:api[_-]?key|token|secret|password|passwd|pwd)["']?\s*[:=]\s*)(?:"(?:[^"\\]|\\(?:[\s\S]|$))*"?|'(?:[^'\\]|\\(?:[\s\S]|$))*'?|[^\s"',]|,(?!\s*["']?[\w-]+["']?\s*[:=]))+/gi,
       "$1[redacted]",
     )
     .replace(/[A-Za-z0-9+/_-]{40,}={0,2}/g, "[redacted]");
