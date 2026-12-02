@@ -338,6 +338,7 @@ describe("dismiss and reject", () => {
     expect(redactSecrets('["Bearer abc.sk-abcdefgh.xyz", "Bearer abc1234 x"]')).toBe('["Bearer [redacted]');
     expect(redactSecrets("a risk-assessment plan")).toBe("a risk-assessment plan");
     expect(redactSecrets("Bearer Bearer example123")).toBe("Bearer [redacted]");
+    expect(redactSecrets("glpat-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.01.08abcdefg x")).toBe("[redacted] x");
     for (const input of ["api key: demo", "ACCESS_TOKEN=demo", "client_secret: demo", "DB_PASSWORD_HASH=demo", "Authorization: Basic demo", '{"passwordé":"demo"}', '{"password\\u005fhash":"demo"}', "https://example.test/?password%5Fhash=demo", "`token`: demo", "“token”: demo", "?token%3Ddemo"]) {
       expect(redactSecrets(input)).toMatch(/(?:[:=]|%3D) ?\[redacted\]$/);
     }
