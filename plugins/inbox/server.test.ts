@@ -332,6 +332,11 @@ describe("dismiss and reject", () => {
     expect(redactSecrets('[{"password":"one"},{"token": "two"}]')).toBe('[{"password":[redacted]');
     expect(redactSecrets("Deploy it. token: ")).toBe("Deploy it. token: ");
     expect(redactSecrets("password=\u00a0")).toBe("password=[redacted]");
+    expect(redactSecrets('{"password"\r\n: "demo"}')).toBe('{"password"\r\n: [redacted]');
+    expect(redactSecrets("pwd" + "😀".repeat(21) + "=demo")).not.toContain("demo");
+    expect(redactSecrets("copy_glpat-ABCDEFGHIJKLMNOPQRSTUVWXYZ0.01.08abcdefg x")).toBe("copy_[redacted] x");
+    expect(redactSecrets('["Bearer abc.sk-abcdefgh.xyz", "Bearer abc1234 x"]')).toBe('["Bearer [redacted] "Bearer [redacted] x"]');
+    expect(redactSecrets("a risk-assessment plan")).toBe("a risk-assessment plan");
     for (const input of ["api key: demo", "ACCESS_TOKEN=demo", "client_secret: demo", "DB_PASSWORD_HASH=demo", "Authorization: Basic demo", '{"passwordé":"demo"}', '{"password\\u005fhash":"demo"}', "https://example.test/?password%5Fhash=demo", "`token`: demo", "“token”: demo", "?token%3Ddemo"]) {
       expect(redactSecrets(input)).toMatch(/(?:[:=]|%3D) ?\[redacted\]$/);
     }
