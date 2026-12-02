@@ -304,6 +304,49 @@ describe("dismiss and reject", () => {
     expect(t.sentText(1)).toContain("@thread:thr_a");
   });
 
+  it("masks a quoted JSON password in the stored excerpt", async () => {
+    const t = await setup();
+    await t.harness.behavior.callAgentTool(
+      TOOL_NAME,
+      { kind: "do", question: "Log in?", context: '{"password": "hunter2-secret", "user": "ops"}' },
+      { threadId: "thr_a" },
+    );
+    const [item] = await t.list();
+    await t.harness.behavior.callRpc("items_reject", { id: item!.id, reason: "not an ask" });
+    const { examples } = (await t.harness.behavior.callRpc("examples_list", null)) as { examples: { excerpt: string }[] };
+    expect(examples[0]!.excerpt).not.toContain("hunter2");
+    expect(examples[0]!.excerpt).toContain('"user": "ops"');
+  });
+
+  it("stores no example when the card settled in its thread first", async () => {
+    const t = await setup({ settings: feedback });
+    await t.harness.behavior.emitThreadEvent("interaction.pending", { thread: t.thread("thr_a"), interaction: card() as never });
+    const [item] = await t.list();
+    t.harness.sdk.stub("threads.interactions.cancel", async () => {
+      throw new Error("already resolved");
+    });
+    t.harness.sdk.stub("threads.interactions.get", async () => card({ status: "resolved" }));
+    const closed = (await t.harness.behavior.callRpc("items_reject", { id: item!.id, reason: "noise" })) as Item;
+    expect(closed.closeReason).toBe("card-settled");
+    expect(((await t.harness.behavior.callRpc("examples_list", null)) as { examples: unknown[] }).examples).toEqual([]);
+    expect(t.sends()).toHaveLength(0);
+  });
+
+  it("says so when the feedback thread is not told, and keeps the rejection", async () => {
+    const t = await setup({ settings: feedback });
+    const item = await toolItem(t);
+    t.harness.sdk.stub("threads.send", async ({ threadId }: { threadId: string }) => {
+      if (threadId === "thr_feedback") throw new Error("thread is archived");
+      return {};
+    });
+    await expect(t.harness.behavior.callRpc("items_reject", { id: item.id, reason: "noise" })).rejects.toThrow(
+      /stored the example .*feedback thread thr_feedback/,
+    );
+    const stored = (await t.harness.behavior.callRpc("items_get", { id: item.id })) as Item;
+    expect(stored.closeReason).toBe("rejected");
+    expect(((await t.harness.behavior.callRpc("examples_list", null)) as { examples: unknown[] }).examples).toHaveLength(1);
+  });
+
   it("tells only the feedback thread about a rejected detected item", async () => {
     const t = await setup({ settings: { ...key, ...feedback } });
     t.detect.mockResolvedValueOnce(result({
@@ -340,13 +383,12 @@ describe("dismiss and reject", () => {
     expect(instructions).toContain('The user rejected these inbox items. Do not send items like them:\n- do (tool): "Question 11?". Reason: reason 11 again');
     expect(instructions).not.toContain('"Question 1?"');
 
-    // A session that started before the newest example sees it once in the tool result.
-    const first = await t.harness.behavior.callAgentTool(TOOL_NAME, { kind: "do", question: "New one?" }, { threadId: "thr_old" });
-    const second = await t.harness.behavior.callAgentTool(TOOL_NAME, { kind: "do", question: "Other one?" }, { threadId: "thr_old" });
-    const fresh = await t.harness.behavior.callAgentTool(TOOL_NAME, { kind: "do", question: "Third one?" }, { threadId: "thr_new" });
+    // A live session keeps its first instructions, so the tool result carries
+    // the examples once per thread, even after the provider ran again.
+    const first = await t.harness.behavior.callAgentTool(TOOL_NAME, { kind: "do", question: "New one?" }, { threadId: "thr_new" });
+    const second = await t.harness.behavior.callAgentTool(TOOL_NAME, { kind: "do", question: "Other one?" }, { threadId: "thr_new" });
     expect(JSON.stringify(first)).toContain("The user rejected these inbox items");
     expect(JSON.stringify(second)).not.toContain("The user rejected these inbox items");
-    expect(JSON.stringify(fresh)).not.toContain("The user rejected these inbox items");
   });
 
   it("dismisses, rejects, lists, and deletes examples from the CLI", async () => {

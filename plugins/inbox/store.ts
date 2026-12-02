@@ -94,7 +94,7 @@ export function redactSecrets(text: string): string {
     .replace(/\b(?:sk|pk|rk|ghp|gho|ghs|ghu|github_pat|xox[abpr]|glpat|AKIA)[-_A-Za-z0-9]{8,}/g, "[redacted]")
     .replace(/\b(Bearer\s+)[-._~+/A-Za-z0-9]{8,}=*/gi, "$1[redacted]")
     .replace(
-      /\b((?:api[_-]?key|token|secret|password|passwd|pwd)\s*[:=]\s*)["']?[^\s"']{4,}/gi,
+      /\b((?:api[_-]?key|token|secret|password|passwd|pwd)["']?\s*[:=]\s*)["']?[^\s"',}]{4,}/gi,
       "$1[redacted]",
     )
     .replace(/[A-Za-z0-9+/_-]{40,}={0,2}/g, "[redacted]");
@@ -637,7 +637,7 @@ export function createStore(
   /** Every stored example, newest first. */
   function listExamples(): RejectedExample[] {
     return (
-      db.prepare(`SELECT * FROM rejected_examples ORDER BY created_at DESC, id`).all() as ExampleRow[]
+      db.prepare(`SELECT * FROM rejected_examples ORDER BY created_at DESC, rowid DESC`).all() as ExampleRow[]
     ).map(toExample);
   }
 
@@ -650,9 +650,9 @@ export function createStore(
             WHERE NOT EXISTS (
               SELECT 1 FROM rejected_examples n
                WHERE n.question_norm = e.question_norm
-                 AND (n.created_at > e.created_at OR (n.created_at = e.created_at AND n.id < e.id))
+                 AND (n.created_at > e.created_at OR (n.created_at = e.created_at AND n.rowid > e.rowid))
             )
-            ORDER BY created_at DESC, id
+            ORDER BY created_at DESC, rowid DESC
             LIMIT ?`,
         )
         .all(limit) as ExampleRow[]

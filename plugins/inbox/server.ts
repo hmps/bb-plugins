@@ -1023,12 +1023,18 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
             interactionId: item.card.interactionId,
           });
         } catch (error) {
+          // The card settled in its thread first: it was an ask the user
+          // took, so it is no example. Show how it settled.
           const settled = await refreshCard(item);
-          if (!settled) throw error;
+          if (settled) return settled;
+          throw error;
         }
       }
       const example = store.addExample(item, cleanReason);
       const closed = closeItem(item.id, "rejected", example.reason);
+      // The item is closed and the example stored; a failed message must not
+      // undo that, but the user must see it.
+      const failed: string[] = [];
       // A detected item came from the detector, not from an ask by the agent:
       // the agent waits on nothing, and a message would start a new turn.
       if (item.source !== "detected") {
@@ -1036,6 +1042,7 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
           await sendToThread(item.threadId, rejectMessage(item, example.reason));
         } catch (error) {
           bb.log.warn(`reject ${item.id}: source thread not told: ${errorMessage(error)}`);
+          failed.push(`the source thread (${errorMessage(error)})`);
         }
       }
       const feedback = (await settings.get()).feedbackThreadId.trim();
@@ -1044,7 +1051,14 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
           await sendToThread(feedback, feedbackMessage(item, example));
         } catch (error) {
           bb.log.warn(`reject ${item.id}: feedback thread ${feedback} not told: ${errorMessage(error)}`);
+          failed.push(`the feedback thread ${feedback} (${errorMessage(error)})`);
         }
+      }
+      if (failed.length > 0) {
+        refuse(
+          "conflict",
+          `Rejected ${item.id} and stored the example (${example.id}), but these were not told: ${failed.join("; ")}.`,
+        );
       }
       return closed;
     }
@@ -1181,7 +1195,7 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
       async execute(input, { threadId }) {
         const { item, status } = await ask(await snapshotFor(threadId), input);
         if (status === "answered") {
-          return `The user already answered ${item.id} in thread ${item.threadId}. Use the saved answer below.\n\n${answerMessage(item, item.answer ?? "")}`;
+          return `The user already answered ${item.id} in thread ${item.threadId}. Use the saved answer below.\n\n${answerMessage(item, item.answer ?? "")}${unseenGuidance(threadId)}`;
         }
         const receipt = status === "bumped"
           ? `Already in the user's inbox as ${item.id} (asked ${item.askCount} times). Bumped the item.`
@@ -1190,8 +1204,10 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
       },
     });
 
-    // A live session keeps the instructions it started with, so the tool
-    // result carries examples that the thread has not seen yet, once.
+    // A live session keeps the instructions it started with, and the
+    // instructions provider also runs on each turn without a new session, so
+    // it cannot mark examples as seen. The tool result carries the newest
+    // examples once per thread and example set.
     const seenExample = new Map<string, string>();
     function unseenGuidance(threadId: string): string {
       const examples = store.promptExamples(PROMPT_EXAMPLES);
@@ -1201,9 +1217,8 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
       return `\n\n${examplesGuidance(examples)}`;
     }
 
-    bb.agents.contributeInstructions(({ threadId }) => {
+    bb.agents.contributeInstructions(() => {
       const examples = store.promptExamples(PROMPT_EXAMPLES);
-      if (examples[0]) seenExample.set(threadId, examples[0].id);
       const guidance = examplesGuidance(examples);
       return guidance ? `${INSTRUCTIONS}\n\n${guidance}` : INSTRUCTIONS;
     });
