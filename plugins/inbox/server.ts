@@ -1489,7 +1489,13 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
                 throw new PluginCliError(`--reason: give 1-${LIMITS.rejectReason} characters`, { code: "invalid_input" });
               }
               const item = await cliAction(() => rejectItem(positionals.id, reason));
-              return actionResult(item, options.json, `Rejected ${item.id}; stored the reason as an example.`);
+              return actionResult(
+                item,
+                options.json,
+                item.closeReason === "rejected"
+                  ? `Rejected ${item.id}; stored the reason as an example.`
+                  : `${item.id} had already closed (${item.closeReason ?? "closed"}); no example stored.`,
+              );
             },
           }),
           "examples list": cliCommand({

@@ -308,14 +308,13 @@ describe("dismiss and reject", () => {
     const t = await setup();
     await t.harness.behavior.callAgentTool(
       TOOL_NAME,
-      { kind: "do", question: "Log in?", context: '{"password": "hunter2-secret", "user": "ops"}' },
+      { kind: "do", question: "Log in?", context: '{"password": "x", "user": "ops"} token=demo,tail' },
       { threadId: "thr_a" },
     );
     const [item] = await t.list();
     await t.harness.behavior.callRpc("items_reject", { id: item!.id, reason: "not an ask" });
     const { examples } = (await t.harness.behavior.callRpc("examples_list", null)) as { examples: { excerpt: string }[] };
-    expect(examples[0]!.excerpt).not.toContain("hunter2");
-    expect(examples[0]!.excerpt).toContain('"user": "ops"');
+    expect(examples[0]!.excerpt).toBe('{"password": [redacted], "user": "ops"} token=[redacted]');
   });
 
   it("stores no example when the card settled in its thread first", async () => {
@@ -330,6 +329,18 @@ describe("dismiss and reject", () => {
     expect(closed.closeReason).toBe("card-settled");
     expect(((await t.harness.behavior.callRpc("examples_list", null)) as { examples: unknown[] }).examples).toEqual([]);
     expect(t.sends()).toHaveLength(0);
+  });
+
+  it("says in the CLI when a card settled before the reject", async () => {
+    const t = await setup();
+    await t.harness.behavior.emitThreadEvent("interaction.pending", { thread: t.thread("thr_a"), interaction: card() as never });
+    const [item] = await t.list();
+    t.harness.sdk.stub("threads.interactions.cancel", async () => {
+      throw new Error("already resolved");
+    });
+    t.harness.sdk.stub("threads.interactions.get", async () => card({ status: "resolved" }));
+    const run = await t.harness.behavior.runCli(["reject", item!.id, "--reason", "noise"]);
+    expect(run.stdout).toBe(`${item!.id} had already closed (card-settled); no example stored.\n`);
   });
 
   it("says so when the feedback thread is not told, and keeps the rejection", async () => {
