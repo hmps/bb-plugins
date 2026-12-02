@@ -17,6 +17,7 @@ import {
   type Item,
 } from "./contract";
 import { createDetector as createOpenAiDetector } from "./detection";
+import { redactSecrets } from "./store";
 import { INSTRUCTIONS, TOOL_DESCRIPTION, createInboxPlugin, pickMessageSeq, type MessageEventRow } from "./server";
 
 const T0 = 1_800_000_000_000;
@@ -315,6 +316,11 @@ describe("dismiss and reject", () => {
     await t.harness.behavior.callRpc("items_reject", { id: item!.id, reason: "not an ask" });
     const { examples } = (await t.harness.behavior.callRpc("examples_list", null)) as { examples: { excerpt: string }[] };
     expect(examples[0]!.excerpt).toBe('{"password": [redacted], "user": "ops"} token=[redacted] secret=[redacted] pwd=[redacted],token=[redacted] password=[redacted]');
+  });
+
+  it("masks a quoted secret value across an escaped newline or a trailing backslash", () => {
+    expect(redactSecrets('password="line one\\\nline two"')).toBe("password=[redacted]");
+    expect(redactSecrets("password=' token=abc\\")).toBe("password=[redacted]");
   });
 
   it("stores no example when the card settled in its thread first", async () => {
