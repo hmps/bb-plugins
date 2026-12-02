@@ -308,13 +308,13 @@ describe("dismiss and reject", () => {
     const t = await setup();
     await t.harness.behavior.callAgentTool(
       TOOL_NAME,
-      { kind: "do", question: "Log in?", context: '{"password": "x", "user": "ops"} token=demo,tail' },
+      { kind: "do", question: "Log in?", context: '{"password": "x", "user": "ops"} token=demo,tail secret="a\\"b" pwd=one,token="two"' },
       { threadId: "thr_a" },
     );
     const [item] = await t.list();
     await t.harness.behavior.callRpc("items_reject", { id: item!.id, reason: "not an ask" });
     const { examples } = (await t.harness.behavior.callRpc("examples_list", null)) as { examples: { excerpt: string }[] };
-    expect(examples[0]!.excerpt).toBe('{"password": [redacted], "user": "ops"} token=[redacted]');
+    expect(examples[0]!.excerpt).toBe('{"password": [redacted], "user": "ops"} token=[redacted] secret=[redacted] pwd=[redacted],token=[redacted]');
   });
 
   it("stores no example when the card settled in its thread first", async () => {
@@ -610,7 +610,7 @@ describe("inbox_ask", () => {
       ref: "ENG-1",
     };
     const first = await t.harness.behavior.callAgentTool(TOOL_NAME, input, { threadId: "thr_a" });
-    expect(String(first)).toMatch(/Added to the user's inbox as inb_\w+/);
+    expect(String(first)).toMatch(/Added to the user's inbox as inb_[\w-]+/);
     expect(t.pings()).toEqual([
       expect.objectContaining({
         pluginId: PUSH_PLUGIN_ID,
