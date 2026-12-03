@@ -156,9 +156,11 @@ describe("answers in the thread", () => {
       return (await t.list()).find((item) => item.question === question)!;
     };
     const rows: { type: string; seq: number; createdAt: number; data: unknown }[] = [];
-    t.harness.sdk.stub("threads.events.list", async ({ afterSeq, beforeSeq, limit, types }) => {
+    t.harness.sdk.stub("threads.events.list", async ({ afterSeq, beforeSeq, limit, types }: {
+      afterSeq?: string; beforeSeq?: string; limit?: string; types?: string[];
+    }) => {
       if (Number(limit) > 100) throw new Error("Thread event limit cannot exceed 100");
-      return rows.filter(({ seq, type }) => types?.includes(type as "client/turn/requested") &&
+      return rows.filter(({ seq, type }) => types?.includes(type) &&
         seq > Number(afterSeq ?? 0) && seq < Number(beforeSeq ?? Infinity))
         .reverse().slice(0, Number(limit)) as never;
     });
