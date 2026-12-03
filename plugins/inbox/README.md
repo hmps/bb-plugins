@@ -126,10 +126,9 @@ child thread is skipped: its final reply goes to an agent, not to the user.
   source passage, word for word (at most 1500 chars). When the reply does
   not hold the quoted text, the item keeps the end of the reply instead.
 - The detector looks for action the agent needs from the user now. It skips
-  instructions for using a feature and notices about a future approval or decision.
-- A new ask becomes a `detected` item unless the user posted in that thread
-  within one minute before the turn ended. The log records this skip as
-  `active-thread`. A repeat bumps its item. An
+  instructions for using a feature, preparation for the user's own task, and
+  notices about a future approval or decision.
+- A new ask becomes a `detected` item at once. A repeat bumps its item. An
   open tool or detected item whose resolve score is at or above
   `resolveThreshold` closes as `resolved`.
 

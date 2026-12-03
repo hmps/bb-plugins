@@ -18,6 +18,7 @@ const askInstructions =
   "An ask is a decision, approval, or action the reply needs from the user. " +
   "Ignore status reports, FYIs, rhetorical questions, and questions the agent will answer itself. " +
   "Exclude instructions for how to use a feature, such as \"To do X, open Y and click Z.\" " +
+  "Exclude preparation steps for the user's own task, such as \"Before you print, select the filament and clean the plate.\" " +
   "The agent must ask for an action it needs from the user now. " +
   "Exclude approvals and decisions the user will need to make later. " +
   "A reply that promises a future deliverable or says a later step needs approval does not ask for approval now. " +

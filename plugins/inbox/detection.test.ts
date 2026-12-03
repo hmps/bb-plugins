@@ -68,6 +68,10 @@ describe("inbox detection", () => {
       rule: "Exclude instructions for how to use a feature",
     },
     {
+      reply: "Before you print the 46 / TILDA tag: Select eSun PLA+ in Studio for both filaments and clean the plate.",
+      rule: "Exclude preparation steps for the user's own task",
+    },
+    {
       reply: "You get the OpenPencil file, an image of each state, and a build plan. Nothing gets built until you approve the design.",
       rule: "Exclude approvals and decisions the user will need to make later",
     },

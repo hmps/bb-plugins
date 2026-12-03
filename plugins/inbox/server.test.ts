@@ -234,34 +234,23 @@ describe("answers in the thread", () => {
     expect(await t.list()).toEqual([item]);
   });
 
-  it.each([
-    { elapsed: 19_000, initiator: "user", open: 0 },
-    { elapsed: 61_000, initiator: "user", open: 1 },
-    { elapsed: 19_000, initiator: "agent", open: 1 },
-  ])("creates $open items after a $initiator post $elapsed ms before the reply", async ({ elapsed, initiator, open }) => {
+  it("creates a detected item when the user posts and the turn ends at once", async () => {
     const t = await setupAnswers();
-    const seq = t.append('Create a tag with name "Tilda" and number 46.', { initiator });
-    await t.emit(seq);
-    t.clock.now += elapsed;
+    await t.emit(t.append("Prepare the tag for printing."));
+    const question = "Which color should I use for the tag?";
     t.detect.mockResolvedValueOnce(result({
       outcome: "asks",
       passTwoRan: true,
       asks: [{
-        kind: "do",
-        question: "Prepare the 46 / TILDA tag for printing.",
-        excerpt: "Select eSun PLA+ in Studio for both filaments.",
-        options: null, recommendation: null, context: null, repeatOfItemId: null,
+        kind: "decide", question, excerpt: question,
+        options: ["Blue", "Green"], recommendation: "Blue", context: null, repeatOfItemId: null,
       }],
     }));
 
-    await t.idle(threadId, "Before you print: Select eSun PLA+ in Studio for both filaments.");
+    await t.idle(threadId, question);
 
-    expect(await t.list()).toHaveLength(open);
-    expect(t.pings()).toHaveLength(open);
-    if (!open) {
-      const log = await t.harness.behavior.runCli(["detections", "--json"]);
-      expect(JSON.parse(log.stdout)).toMatchObject([{ outcome: "active-thread", createdIds: [] }]);
-    }
+    expect(await t.list()).toMatchObject([{ source: "detected", question }]);
+    expect(t.pings()).toHaveLength(1);
   });
 
   it("ignores inbox replies and agent messages", async () => {
