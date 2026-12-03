@@ -17,6 +17,10 @@ import {
 const askInstructions =
   "An ask is a decision, approval, or action the reply needs from the user. " +
   "Ignore status reports, FYIs, rhetorical questions, and questions the agent will answer itself. " +
+  "Exclude instructions for how to use a feature, such as \"To do X, open Y and click Z.\" " +
+  "The agent must ask for an action it needs from the user now. " +
+  "Exclude approvals and decisions the user will need to make later. " +
+  "A reply that promises a future deliverable or says a later step needs approval does not ask for approval now. " +
   INBOX_ELIGIBILITY_RULES + " " +
   "A reminder can point to an item in another thread, even if that item is absent from openItems. " +
   "A cleanup step after a known owner check is part of that workflow even if the reply gives it " +

@@ -67,6 +67,7 @@ const DISCOVERY_PAGE = 100;
 const NO_KEY_REASON = "no OpenAI API key set";
 const NUDGE_DATE_KEY = "nudge-date";
 const ANSWER_EVENT_PAGE = 100;
+const RECENT_USER_POST_MS = 60_000;
 /** Events per read when finding an ask's message; the server allows 100. */
 const MESSAGE_EVENT_PAGE = 100;
 /** Pages read back at most when finding an ask's message. */
@@ -801,6 +802,28 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
       publish();
     }
 
+    async function hasRecentUserPost(threadId: string, idleAt: number): Promise<boolean> {
+      try {
+        const rows = await bb.sdk.threads.events.list({
+          threadId,
+          types: ["client/turn/requested"],
+          order: "desc",
+          limit: String(ANSWER_EVENT_PAGE),
+          signal: lifetime.signal,
+        });
+        return rows.some((row) =>
+          row.type === "client/turn/requested" &&
+          row.createdAt >= idleAt - RECENT_USER_POST_MS && row.createdAt <= idleAt &&
+          row.data.initiator === "user" && !row.data.senderThreadId &&
+          !row.data.retryOfRequestId && !row.data.originPluginId &&
+          row.data.input.some((part) => part.visibility !== "agent-only"),
+        );
+      } catch (error) {
+        bb.log.warn(`recent user post lookup: ${threadId}: ${errorMessage(error)}`);
+        return false;
+      }
+    }
+
     async function runDetection(thread: ThreadLike, reply: string, idleAt: number): Promise<void> {
       const { detector } = await detection();
       if (!detector) return;
@@ -846,6 +869,7 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
       const createdIds: string[] = [];
       const repeatedIds: string[] = [];
       const resolvedIds: string[] = [];
+      let skipNewItems: boolean | undefined;
       if (result.outcome === "error") {
         bb.log.warn(`detection: ${thread.id}: ${result.error ?? "error"}`);
       } else {
@@ -866,6 +890,8 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
             repeatedIds.push(target.id);
             continue;
           }
+          skipNewItems ??= await hasRecentUserPost(thread.id, idleAt);
+          if (skipNewItems) continue;
           snapshot ??= await snapshotOf(thread);
           // The thread can be archived while detection runs or waits in the
           // queue. Check with no await between the check and the insert.
@@ -894,7 +920,7 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
 
       store.logDetection({
         ...base,
-        outcome: result.outcome,
+        outcome: skipNewItems ? "active-thread" : result.outcome,
         scores: result.scores,
         passTwoRan: result.passTwoRan,
         createdIds,

@@ -62,6 +62,28 @@ function setup(reply: string, openItems: DetectionOpenItem[] = [], timeoutMs?: n
 }
 
 describe("inbox detection", () => {
+  it.each([
+    {
+      reply: "To generate your first clip, open **AI** in the sidebar, configure a provider, and click **Save and test**.",
+      rule: "Exclude instructions for how to use a feature",
+    },
+    {
+      reply: "You get the OpenPencil file, an image of each state, and a build plan. Nothing gets built until you approve the design.",
+      rule: "Exclude approvals and decisions the user will need to make later",
+    },
+  ])("applies this rule in both model passes: $rule", async ({ reply, rule }) => {
+    const { detect, fetch, input } = setup(reply);
+    fetch
+      .mockResolvedValueOnce(Response.json({ answers: [predicate("ask", 0.9)] }))
+      .mockResolvedValueOnce(extraction([]));
+
+    expect(await detect(input)).toMatchObject({ outcome: "no-ask", asks: [], passTwoRan: true });
+    const [classification, extractionRequest] = fetch.mock.calls.map(([, request]) =>
+      JSON.parse(String(request?.body)));
+    expect(classification.questions[0].instructions).toContain(rule);
+    expect(extractionRequest.instructions).toContain(rule);
+  });
+
   it("asks both model passes to exclude the CI Desk owner-command follow-up", async () => {
     const reply = "The group policy check passed, and all three runners are registered. They are offline because their services are not started yet.\n" +
       "\n" +
