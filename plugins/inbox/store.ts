@@ -253,7 +253,7 @@ export interface DetectionLogRow {
   id: number;
   threadId: string;
   at: number;
-  outcome: DetectionOutcome | "answered-in-thread";
+  outcome: DetectionOutcome | "answered-in-thread" | "active-thread";
   scores: unknown;
   passTwoRan: boolean;
   createdIds: string[];

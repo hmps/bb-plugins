@@ -156,8 +156,12 @@ describe("answers in the thread", () => {
       return (await t.list()).find((item) => item.question === question)!;
     };
     const rows: { type: string; seq: number; createdAt: number; data: unknown }[] = [];
-    t.harness.sdk.stub("threads.events.list", async ({ afterSeq, beforeSeq }) =>
-      rows.filter(({ seq }) => seq > Number(afterSeq) && seq < Number(beforeSeq)).reverse() as never);
+    t.harness.sdk.stub("threads.events.list", async ({ afterSeq, beforeSeq, limit, types }) => {
+      if (Number(limit) > 100) throw new Error("Thread event limit cannot exceed 100");
+      return rows.filter(({ seq, type }) => types?.includes(type as "client/turn/requested") &&
+        seq > Number(afterSeq ?? 0) && seq < Number(beforeSeq ?? Infinity))
+        .reverse().slice(0, Number(limit)) as never;
+    });
     const emit = (sequence: number) =>
       t.harness.behavior.emitThreadEvent("experimental_thread.events", { thread: t.thread(threadId), sequence });
     const append = (text: string, data: Record<string, unknown> = {}) => {
@@ -226,6 +230,36 @@ describe("answers in the thread", () => {
     await t.emit(t.append("What is the time?"));
     expect(t.fetch).toHaveBeenCalledTimes(1);
     expect(await t.list()).toEqual([item]);
+  });
+
+  it.each([
+    { elapsed: 19_000, initiator: "user", open: 0 },
+    { elapsed: 61_000, initiator: "user", open: 1 },
+    { elapsed: 19_000, initiator: "agent", open: 1 },
+  ])("creates $open items after a $initiator post $elapsed ms before the reply", async ({ elapsed, initiator, open }) => {
+    const t = await setupAnswers();
+    const seq = t.append('Create a tag with name "Tilda" and number 46.', { initiator });
+    await t.emit(seq);
+    t.clock.now += elapsed;
+    t.detect.mockResolvedValueOnce(result({
+      outcome: "asks",
+      passTwoRan: true,
+      asks: [{
+        kind: "do",
+        question: "Prepare the 46 / TILDA tag for printing.",
+        excerpt: "Select eSun PLA+ in Studio for both filaments.",
+        options: null, recommendation: null, context: null, repeatOfItemId: null,
+      }],
+    }));
+
+    await t.idle(threadId, "Before you print: Select eSun PLA+ in Studio for both filaments.");
+
+    expect(await t.list()).toHaveLength(open);
+    expect(t.pings()).toHaveLength(open);
+    if (!open) {
+      const log = await t.harness.behavior.runCli(["detections", "--json"]);
+      expect(JSON.parse(log.stdout)).toMatchObject([{ outcome: "active-thread", createdIds: [] }]);
+    }
   });
 
   it("ignores inbox replies and agent messages", async () => {
