@@ -863,14 +863,22 @@ export default function plugin(bb: BbPluginApi) {
     for (;;) {
       const events = await bb.sdk.threads.events.list({
         threadId,
-        types: ["item/completed", "system/thread/interrupted", "system/manager/user_message"],
+        types: [
+          "item/completed",
+          "turn/completed",
+          "system/thread/interrupted",
+          "system/manager/user_message",
+        ],
         order: "desc",
         limit: String(limit),
         beforeSeq,
         signal,
       });
       for (const event of events) {
-        if (event.type === "system/thread/interrupted") {
+        if (
+          event.type === "system/thread/interrupted" ||
+          (event.type === "turn/completed" && event.data.status === "interrupted")
+        ) {
           interrupted = true;
           continue;
         }

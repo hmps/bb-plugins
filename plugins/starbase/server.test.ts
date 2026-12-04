@@ -677,6 +677,17 @@ describe("interrupted relay", () => {
     expect(args.input[0].text).toBe(`SENTINEL interrupted · ${CREW_THREAD} · turn interrupted`);
   });
 
+  it("relays an interrupted turn completion", async () => {
+    const { harness } = host({
+      threadEvents: () => [{ seq: 5, type: "turn/completed", data: { status: "interrupted" } }],
+    });
+    await harness.emitThreadEvent("thread.idle", {
+      thread: crewThread({ status: "idle" }),
+      lastAssistantText: null,
+    });
+    expect(harness.sdk.callsTo("threads.send")).toHaveLength(1);
+  });
+
   it("skips an interrupted Crew that reported", async () => {
     const { harness } = host({ threadEvents: () => [interrupted, report] });
     await harness.emitThreadEvent("thread.idle", {
