@@ -835,10 +835,67 @@ export default function plugin(bb: BbPluginApi) {
     }
   });
 
+  const latestBeadStatus = db.prepare(
+    `SELECT json_extract(row.value, '$.bead_status') AS status
+       FROM sitrep_snapshot AS snapshot, json_each(snapshot.rows) AS row
+      WHERE json_extract(row.value, '$.thread') = ?
+        AND json_extract(row.value, '$.bead_status') NOT IN ('-', 'unknown')
+      ORDER BY snapshot.generated_at DESC, snapshot.received_at DESC
+      LIMIT 1`,
+  );
+
+  async function hasMissionReport(threadId: string): Promise<boolean> {
+    // bb's output endpoint returns one message. A later turn can fail or
+    // produce other text after the Crew already reported.
+    const limit = 100;
+    const signal = AbortSignal.timeout(3_000);
+    let beforeSeq: string | undefined;
+    for (;;) {
+      const events = await bb.sdk.threads.events.list({
+        threadId,
+        types: ["item/completed"],
+        order: "desc",
+        limit: String(limit),
+        beforeSeq,
+        signal,
+      });
+      for (const event of events) {
+        if (event.type !== "item/completed" || event.data.item.type !== "agentMessage") {
+          continue;
+        }
+        const line = event.data.item.text.split(/\r?\n/).reverse().find(
+          (line) => /^MISSION(?:[ \t]|$)/.test(line.trim()),
+        );
+        if (line !== undefined) {
+          return /^MISSION \S+ (COMPLETE|BLOCKED)$/.test(line.trim());
+        }
+      }
+      const oldest = events.at(-1);
+      if (oldest === undefined || events.length < limit) return false;
+      beforeSeq = String(oldest.seq);
+    }
+  }
+
+  function coreNotifiesFailure(thread: ThreadRow): boolean {
+    // Newer bb servers expose the parent mode on the DTO. Older servers
+    // leave the Sentinel relay in place.
+    return thread.originKind === null && "parentNotifications" in thread &&
+      (thread.parentNotifications === "auto" || thread.parentNotifications === "stuck");
+  }
+
   bb.events.on("thread.failed", async ({ thread, error }) => {
     try {
+      if (thread.archivedAt !== null || coreNotifiesFailure(thread)) return;
       const commanderId = await commanderFor(thread);
       if (commanderId === null) return;
+      const bead = latestBeadStatus.get(thread.id) as { status: string } | undefined;
+      if (bead?.status === "closed") return;
+      try {
+        const current = await bb.sdk.threads.get({ threadId: thread.id });
+        if (current.archivedAt !== null || await hasMissionReport(thread.id)) return;
+      } catch (err) {
+        bb.log.warn(`starbase: could not check report for ${thread.id}: ${describe(err)}`);
+      }
       const summary = shorten(error ?? "no error text");
       const line = ["SENTINEL failed", thread.id, summary].join(" · ");
       await relayOnce({
