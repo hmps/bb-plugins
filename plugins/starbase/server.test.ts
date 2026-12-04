@@ -637,6 +637,74 @@ describe("failure relay", () => {
     );
     expect(args.input[0].text).not.toContain("\n");
   });
+
+  it("relays a failure after a resumed BLOCKED Crew", async () => {
+    const { harness } = host({
+      threadEvents: () => [
+        { seq: 3, type: "item/completed", data: { item: { type: "userMessage" } } },
+        agentMessage(2, "MISSION starbase-test BLOCKED"),
+        agentMessage(1, "start"),
+      ],
+    });
+
+    await harness.emitThreadEvent("thread.failed", {
+      thread: crewThread({ status: "error" }),
+      error: "the resumed turn broke",
+    });
+
+    expect(harness.sdk.callsTo("threads.send")).toHaveLength(1);
+  });
+});
+
+describe("interrupted relay", () => {
+  const interrupted = { seq: 5, type: "system/thread/interrupted", data: {} };
+  const report = {
+    seq: 4,
+    type: "item/completed",
+    data: { item: { type: "agentMessage", text: "MISSION starbase-test COMPLETE" } },
+  };
+
+  it("relays one line for an interrupted working Crew", async () => {
+    const { harness } = host({ threadEvents: () => [interrupted] });
+    const payload = { thread: crewThread({ status: "idle", updatedAt: 1000 }), lastAssistantText: null };
+
+    await harness.emitThreadEvent("thread.idle", payload);
+    await harness.emitThreadEvent("thread.idle", payload);
+
+    const sends = harness.sdk.callsTo("threads.send");
+    expect(sends).toHaveLength(1);
+    const [args] = sends[0] as [{ input: Array<{ text: string }> }];
+    expect(args.input[0].text).toBe(`SENTINEL interrupted · ${CREW_THREAD} · turn interrupted`);
+  });
+
+  it("relays an interrupted turn completion", async () => {
+    const { harness } = host({
+      threadEvents: () => [{ seq: 5, type: "turn/completed", data: { status: "interrupted" } }],
+    });
+    await harness.emitThreadEvent("thread.idle", {
+      thread: crewThread({ status: "idle" }),
+      lastAssistantText: null,
+    });
+    expect(harness.sdk.callsTo("threads.send")).toHaveLength(1);
+  });
+
+  it("skips an interrupted Crew that reported", async () => {
+    const { harness } = host({ threadEvents: () => [interrupted, report] });
+    await harness.emitThreadEvent("thread.idle", {
+      thread: crewThread({ status: "idle" }),
+      lastAssistantText: null,
+    });
+    expect(harness.sdk.callsTo("threads.send")).toHaveLength(0);
+  });
+
+  it("skips an idle Crew that was not interrupted", async () => {
+    const { harness } = host({ threadEvents: () => [report] });
+    await harness.emitThreadEvent("thread.idle", {
+      thread: crewThread({ status: "idle" }),
+      lastAssistantText: null,
+    });
+    expect(harness.sdk.callsTo("threads.send")).toHaveLength(0);
+  });
 });
 
 describe("idle", () => {

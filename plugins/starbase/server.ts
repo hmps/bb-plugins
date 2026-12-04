@@ -844,36 +844,72 @@ export default function plugin(bb: BbPluginApi) {
       LIMIT 1`,
   );
 
-  async function hasMissionReport(threadId: string): Promise<boolean> {
+  /**
+   * Read the newest turn of a thread: did the Crew report after the latest
+   * message sent to it, and did that turn end interrupted?
+   *
+   * An old report must not hide a failure of a resumed turn, so the scan stops
+   * at the latest user message. Events come newest first.
+   */
+  async function newestTurn(
+    threadId: string,
+  ): Promise<{ reported: boolean; interrupted: boolean }> {
     // bb's output endpoint returns one message. A later turn can fail or
     // produce other text after the Crew already reported.
     const limit = 100;
     const signal = AbortSignal.timeout(3_000);
     let beforeSeq: string | undefined;
+    let interrupted = false;
     for (;;) {
       const events = await bb.sdk.threads.events.list({
         threadId,
-        types: ["item/completed"],
+        types: [
+          "item/completed",
+          "turn/completed",
+          "system/thread/interrupted",
+          "system/manager/user_message",
+        ],
         order: "desc",
         limit: String(limit),
         beforeSeq,
         signal,
       });
       for (const event of events) {
-        if (event.type !== "item/completed" || event.data.item.type !== "agentMessage") {
+        if (
+          event.type === "system/thread/interrupted" ||
+          (event.type === "turn/completed" && event.data.status === "interrupted")
+        ) {
+          interrupted = true;
           continue;
         }
+        if (event.type === "system/manager/user_message") {
+          return { reported: false, interrupted };
+        }
+        if (event.type !== "item/completed") continue;
+        if (event.data.item.type === "userMessage") {
+          return { reported: false, interrupted };
+        }
+        if (event.data.item.type !== "agentMessage") continue;
         const line = event.data.item.text.split(/\r?\n/).reverse().find(
           (line) => /^MISSION(?:[ \t]|$)/.test(line.trim()),
         );
         if (line !== undefined) {
-          return /^MISSION \S+ (COMPLETE|BLOCKED)$/.test(line.trim());
+          return {
+            reported: /^MISSION \S+ (COMPLETE|BLOCKED)$/.test(line.trim()),
+            interrupted,
+          };
         }
       }
       const oldest = events.at(-1);
-      if (oldest === undefined || events.length < limit) return false;
+      if (oldest === undefined || events.length < limit) {
+        return { reported: false, interrupted };
+      }
       beforeSeq = String(oldest.seq);
     }
+  }
+
+  async function hasMissionReport(threadId: string): Promise<boolean> {
+    return (await newestTurn(threadId)).reported;
   }
 
   function coreNotifiesFailure(thread: ThreadRow): boolean {
@@ -911,6 +947,31 @@ export default function plugin(bb: BbPluginApi) {
     }
   });
 
+  // An interrupted turn ends idle, and bb core no longer reports it to a parent
+  // that spawned with notifications off. Relay it with the failure filters.
+  async function relayInterrupted(thread: ThreadRow, commanderId: string): Promise<void> {
+    try {
+      if (thread.archivedAt !== null || coreNotifiesFailure(thread)) return;
+      const bead = latestBeadStatus.get(thread.id) as { status: string } | undefined;
+      if (bead?.status === "closed") return;
+      const current = await bb.sdk.threads.get({ threadId: thread.id });
+      if (current.archivedAt !== null) return;
+      const turn = await newestTurn(thread.id);
+      if (!turn.interrupted || turn.reported) return;
+      const summary = "turn interrupted";
+      await relayOnce({
+        dedupeKey: `interrupted:${thread.id}:${thread.updatedAt}`,
+        threadId: thread.id,
+        commanderId,
+        kind: "interrupted",
+        summary,
+        line: ["SENTINEL interrupted", thread.id, summary].join(" · "),
+      });
+    } catch (err) {
+      bb.log.warn(`starbase: interrupt relay failed: ${describe(err)}`);
+    }
+  }
+
   // bb pushes a child's completion message to its parent already, so an idle
   // Crew thread is not relayed. It is still recorded, so a SITREP can name the
   // last thing that happened.
@@ -918,6 +979,7 @@ export default function plugin(bb: BbPluginApi) {
     try {
       const commanderId = await commanderFor(thread);
       if (commanderId === null) return;
+      await relayInterrupted(thread, commanderId);
       recordEvent({
         dedupeKey: `idle:${thread.id}:${thread.updatedAt}`,
         threadId: thread.id,

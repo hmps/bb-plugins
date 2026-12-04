@@ -29,11 +29,20 @@ fails and bb does not cover its failure:
 SENTINEL failed · thr_crew · the build broke
 ```
 
+**Relays an interrupted turn.** When a working Crew thread goes idle after an
+interrupted turn, the Sentinel sends one line, with the same filters as a
+failure:
+
+```
+SENTINEL interrupted · thr_crew · turn interrupted
+```
+
 For a regular child with parent notifications set to `auto` or `stuck`,
 bb sends its own failure notice. The Sentinel skips the duplicate.
 
 The Sentinel skips archived Crew threads and threads whose last assistant
-`MISSION` line ends in `COMPLETE` or `BLOCKED`. It also skips a thread when
+`MISSION` line ends in `COMPLETE` or `BLOCKED`. Only a report after the latest
+message sent to the thread counts, so a failure after a resumed Crew is relayed. It also skips a thread when
 its most recent published SITREP row gives its bead status as `closed`.
 bb can still send its own system notice after a Crew reports or is archived.
 
@@ -45,13 +54,14 @@ failed relay is tried again on the next identical event.
 The keys are:
 
 - an interaction — `interaction:<threadId>:<interactionId>`;
+- an interrupted turn — `interrupted:<threadId>:<updatedAt>`;
 - a failure — `failed:<threadId>:<digest>`, where the digest is the SHA-1 of
   the error text and `thread.updatedAt`. `thread.failed` gives no id for the
   failure itself, so two distinct failures on one thread in the same
   millisecond with the same text collapse into one relay.
 
-A Commander has no parent, so its own events are never relayed. `thread.idle`
-is never relayed either — bb's completion push already covers it. An idle Crew
+A Commander has no parent, so its own events are never relayed. A `thread.idle` without an
+interrupted turn is never relayed — bb's completion push already covers it. An idle Crew
 thread is still recorded, so `--json` can report the last event.
 
 **A Sentinel line is never steered into a live turn.** The Sentinel never sends
