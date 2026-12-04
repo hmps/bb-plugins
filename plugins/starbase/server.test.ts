@@ -17,13 +17,16 @@ type PendingInteraction =
 
 /** A Crew thread: it lives in a target project and its parent is a Commander. */
 function crewThread(overrides: Record<string, unknown> = {}) {
-  return makeThreadResponse({
-    id: CREW_THREAD,
-    projectId: CREW_PROJECT,
-    parentThreadId: COMMANDER_THREAD,
-    environmentId: CREW_ENVIRONMENT,
+  return {
+    ...makeThreadResponse({
+      id: CREW_THREAD,
+      projectId: CREW_PROJECT,
+      parentThreadId: COMMANDER_THREAD,
+      environmentId: CREW_ENVIRONMENT,
+    }),
+    parentNotifications: "off",
     ...overrides,
-  });
+  };
 }
 
 function commanderThread(overrides: Record<string, unknown> = {}) {
@@ -125,6 +128,7 @@ function approvalInteraction(id: string): PendingInteraction {
 
 interface HostOptions {
   threadsGet?: (args: { threadId: string }) => unknown;
+  threadEvents?: () => unknown;
   environmentStatus?: (args: { environmentId: string }) => unknown;
   environmentPullRequest?: (args: { environmentId: string }) => unknown;
   threadsList?: (args?: unknown) => unknown;
@@ -175,6 +179,12 @@ function host(options: HostOptions = {}) {
     sdk: {
       threads: {
         get: options.threadsGet ?? defaultThreadsGet,
+        events: {
+          list: ({ limit }) => {
+            if (Number(limit) > 100) throw new Error("Thread event limit exceeds 100");
+            return options.threadEvents?.() ?? [];
+          },
+        },
         list: options.threadsList ?? (() => []),
         send: options.threadsSend ?? (() => ({ ok: true, delivery: "sent" })),
         archive:
@@ -476,6 +486,93 @@ describe("interaction relay", () => {
 });
 
 describe("failure relay", () => {
+  function agentMessage(seq: number, text: string) {
+    return {
+      seq,
+      type: "item/completed",
+      data: { item: { type: "agentMessage", text } },
+    };
+  }
+
+  it.each(["COMPLETE", "BLOCKED"])("skips a failure after a %s report", async (verdict) => {
+    const { harness } = host({
+      threadEvents: () => [
+        agentMessage(2, "A later message."),
+        agentMessage(1, `outcome: checked\nMISSION starbase-test ${verdict}`),
+      ],
+    });
+
+    await harness.emitThreadEvent("thread.failed", {
+      thread: crewThread({ status: "error" }),
+      error: "Invalid prompt",
+    });
+
+    expect(harness.sdk.callsTo("threads.send")).toHaveLength(0);
+  });
+
+  it("uses the last MISSION line when a Crew reports again", async () => {
+    const { harness } = host({
+      threadEvents: () => [
+        agentMessage(2, "MISSION starbase-test ACTIVE"),
+        agentMessage(1, "MISSION starbase-test BLOCKED"),
+      ],
+    });
+
+    await harness.emitThreadEvent("thread.failed", {
+      thread: crewThread({ status: "error" }),
+      error: "the build broke",
+    });
+
+    expect(harness.sdk.callsTo("threads.send")).toHaveLength(1);
+  });
+
+  it("skips a Crew thread archived before the failure handler runs", async () => {
+    const { harness } = host({
+      threadsGet: ({ threadId }) => threadId === COMMANDER_THREAD
+        ? commanderThread()
+        : crewThread({ archivedAt: 1000 }),
+    });
+
+    await harness.emitThreadEvent("thread.failed", {
+      thread: crewThread({ status: "error" }),
+      error: "the build broke",
+    });
+
+    expect(harness.sdk.callsTo("threads.send")).toHaveLength(0);
+  });
+
+  it("skips a Crew thread whose published bead status is closed", async () => {
+    const { harness } = host();
+    const published = await harness.runCli(["publish", "--snapshot", JSON.stringify({
+      version: 1,
+      generated_at: "2026-12-03T08:00:00Z",
+      host: "titan",
+      project: "all",
+      commander: COMMANDER_THREAD,
+      exit_code: 0,
+      rows: [{ thread: CREW_THREAD, bead: "starbase-test", bead_status: "closed" }],
+    })]);
+    expect(published.exitCode).toBe(0);
+
+    await harness.emitThreadEvent("thread.failed", {
+      thread: crewThread({ status: "error" }),
+      error: "the build broke",
+    });
+
+    expect(harness.sdk.callsTo("threads.send")).toHaveLength(0);
+  });
+
+  it.each(["auto", "stuck"])("lets bb report failures in %s mode", async (parentNotifications) => {
+    const { harness } = host();
+
+    await harness.emitThreadEvent("thread.failed", {
+      thread: crewThread({ status: "error", parentNotifications }),
+      error: "the build broke",
+    });
+
+    expect(harness.sdk.callsTo("threads.send")).toHaveLength(0);
+  });
+
   it("relays one failure per transition and dedupes a replay", async () => {
     const { harness } = host();
     const payload = {

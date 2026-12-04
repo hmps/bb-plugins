@@ -8,9 +8,8 @@ A thread is a Commander when it runs in a project listed in
 `commanderProjectIds` and it has no parent. A thread is Crew when its parent is
 a Commander, whatever project the Crew thread itself runs in.
 
-bb already pushes a Crew thread's completion message to its parent, so a
-finished Mission needs no plugin. This plugin, the Sentinel, covers the two
-cases the push does not, adds two commands, and stores the SITREP snapshots
+The Sentinel relays pending interactions and covers failures that bb does not
+send to a parent. It also provides commands and stores the SITREP snapshots
 that the Mission Queue board shows. From the board, you can answer a mission
 in its Commander thread.
 
@@ -23,11 +22,20 @@ the Sentinel sends the Commander one line:
 SENTINEL interaction · thr_crew · approval/command · rm -rf build · resolve: bb thread interactions approve int_1 thr_crew
 ```
 
-**Relays a failure.** When a Crew thread lands in `error`, the Commander gets:
+**Relays a failure.** The Sentinel sends one line when a working Crew thread
+fails and bb does not cover its failure:
 
 ```
 SENTINEL failed · thr_crew · the build broke
 ```
+
+For a regular child with parent notifications set to `auto` or `stuck`,
+bb sends its own failure notice. The Sentinel skips the duplicate.
+
+The Sentinel skips archived Crew threads and threads whose last assistant
+`MISSION` line ends in `COMPLETE` or `BLOCKED`. It also skips a thread when
+its most recent published SITREP row gives its bead status as `closed`.
+bb can still send its own system notice after a Crew reports or is archived.
 
 The Sentinel relays once per recorded event. It writes every event to its own
 SQLite database under a unique key, and a replay with the same key is ignored.
