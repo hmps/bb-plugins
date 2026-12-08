@@ -180,8 +180,15 @@ form[data-promptbox] {
  * uses this layout itself only when there are no threads at all
  * ("min-h-full flex-1 justify-center pb-12" in place of "pt-14").
  * Phones keep the top layout: they list recent threads below it.
+ * The column sits in an auto-height @container/page wrapper, so that
+ * wrapper must fill the scroll area too, or min-height: 100% does nothing.
  */
 @media (width >= 48rem) {
+  .\@container\/page:has(> .mx-auto.flex-col.max-w-\[760px\].pt-14) {
+    display: flex;
+    flex-direction: column;
+    min-height: 100%;
+  }
   .mx-auto.flex-col.max-w-\[760px\].pt-14 {
     min-height: 100%;
     flex: 1;
