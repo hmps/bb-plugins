@@ -1,4 +1,4 @@
-export const PROVIDER_IDS = ["codex", "claudeCode", "cursor"] as const;
+export const PROVIDER_IDS = ["codex", "claudeCode", "cursor", "antigravity"] as const;
 
 export type ProviderId = (typeof PROVIDER_IDS)[number];
 export type ProviderStatus =
@@ -51,6 +51,7 @@ export interface RawUsageResponse {
   "claude-code"?: RawProviderUsage;
   cursor?: RawProviderUsage;
   "acp-cursor"?: RawProviderUsage;
+  antigravity?: RawProviderUsage;
 }
 
 export interface UsageWindow {
@@ -115,6 +116,12 @@ const PROVIDERS: readonly ProviderDefinition[] = [
     name: "Cursor",
     loginCommand: "cursor-agent login",
     responseIds: ["acp-cursor", "cursor"],
+  },
+  {
+    id: "antigravity",
+    name: "Antigravity",
+    loginCommand: "agy",
+    responseIds: ["antigravity"],
   },
 ];
 

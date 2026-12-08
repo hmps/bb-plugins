@@ -94,19 +94,43 @@ function makeSdk(overrides: Partial<UsageSdk> = {}): UsageSdk {
 
 test("enables sidebar providers independently in display order", () => {
   assert.deepEqual(
-    enabledSidebarProviderIds({ enableClaudeCode: true, enableCodex: true }),
-    ["claudeCode", "codex"],
+    enabledSidebarProviderIds({
+      enableClaudeCode: true,
+      enableCodex: true,
+      enableAntigravity: true,
+    }),
+    ["claudeCode", "codex", "antigravity"],
   );
   assert.deepEqual(
-    enabledSidebarProviderIds({ enableClaudeCode: true, enableCodex: false }),
+    enabledSidebarProviderIds({
+      enableClaudeCode: true,
+      enableCodex: false,
+      enableAntigravity: false,
+    }),
     ["claudeCode"],
   );
   assert.deepEqual(
-    enabledSidebarProviderIds({ enableClaudeCode: false, enableCodex: true }),
+    enabledSidebarProviderIds({
+      enableClaudeCode: false,
+      enableCodex: true,
+      enableAntigravity: false,
+    }),
     ["codex"],
   );
   assert.deepEqual(
-    enabledSidebarProviderIds({ enableClaudeCode: false, enableCodex: false }),
+    enabledSidebarProviderIds({
+      enableClaudeCode: false,
+      enableCodex: false,
+      enableAntigravity: true,
+    }),
+    ["antigravity"],
+  );
+  assert.deepEqual(
+    enabledSidebarProviderIds({
+      enableClaudeCode: false,
+      enableCodex: false,
+      enableAntigravity: false,
+    }),
     [],
   );
 });
@@ -121,7 +145,7 @@ test("normalizes providers in stable order with every usage window", () => {
   assert.equal(snapshot.fetchedAt, "2026-08-11T17:00:00.000Z");
   assert.deepEqual(
     snapshot.providers.map((provider) => provider.id),
-    ["codex", "claudeCode", "cursor"],
+    ["codex", "claudeCode", "cursor", "antigravity"],
   );
   assert.equal(snapshot.providers[0]?.windows.length, 1);
   assert.equal(snapshot.providers[0]?.windows[0]?.barPercent, 17.25);

@@ -174,6 +174,7 @@ function CliproxyGlyph() {
 const PROVIDER_NAMES: Record<string, string> = {
   claude: "Claude",
   codex: "Codex",
+  antigravity: "Antigravity",
 };
 
 function ActivityBars({

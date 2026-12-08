@@ -99,7 +99,11 @@ export function sidebarWindowPaces(
     weekly: pacedWindow(weekly, WEEK_MS, now),
     extras: extraSidebarWindows(provider).map((window) => ({
       window,
-      pace: windowPace(window, WEEK_MS, now),
+      pace: windowPace(
+        window,
+        isSessionLabel(window.label) ? FIVE_HOUR_MS : WEEK_MS,
+        now,
+      ),
     })),
   };
 }

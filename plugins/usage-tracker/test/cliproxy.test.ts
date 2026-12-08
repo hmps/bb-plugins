@@ -4,11 +4,16 @@ import {
   CliproxyError,
   loadCliproxyCredentials,
   normalizeBaseUrl,
+  parseAntigravityQuota,
+  parseAntigravityTier,
   parseAuthFiles,
   resetCliproxyState,
   toRawUsage,
 } from "../lib/cliproxy.ts";
-import { sidebarUsageWindows } from "../lib/sidebar-usage.ts";
+import {
+  sidebarUsageWindows,
+  sidebarWindowPaces,
+} from "../lib/sidebar-usage.ts";
 import { normalizeUsage } from "../lib/usage.ts";
 
 const NOW = new Date("2026-11-12T19:00:00Z");
@@ -312,4 +317,187 @@ test("every enabled Claude account gets its own reading", () => {
     ],
   );
   assert.equal(toRawUsage(credentials, "codex").accounts?.length, 1);
+});
+
+test("parseAntigravityQuota maps groups, sorts 5h before weekly, and clears past resets", () => {
+  const future5h = new Date(NOW.getTime() + 3 * 3_600_000).toISOString();
+  const futureWeek = new Date(NOW.getTime() + 5 * 86_400_000).toISOString();
+  const pastReset = new Date(NOW.getTime() - 60_000).toISOString();
+  const windows = parseAntigravityQuota(
+    {
+      groups: [
+        {
+          displayName: "Gemini Models",
+          buckets: [
+            {
+              bucketId: "gemini-weekly",
+              window: "weekly",
+              resetTime: futureWeek,
+              remainingFraction: 0.9,
+            },
+            {
+              bucketId: "gemini-5h",
+              window: "5h",
+              resetTime: future5h,
+              remainingFraction: 0.75,
+            },
+          ],
+        },
+        {
+          displayName: "Claude and GPT models",
+          buckets: [
+            {
+              bucketId: "3p-weekly",
+              window: "weekly",
+              remainingFraction: 1,
+            },
+            {
+              bucketId: "3p-5h",
+              window: "5h",
+              resetTime: pastReset,
+              remainingFraction: 0.4,
+            },
+          ],
+        },
+      ],
+    },
+    NOW,
+  );
+  assert.ok(windows);
+  assert.deepEqual(
+    windows.map((window) => [
+      window.label,
+      Math.round(window.usedPercent),
+      window.resetsAt,
+    ]),
+    [
+      ["Gemini · 5-hour", 25, future5h],
+      ["Gemini · Weekly", 10, futureWeek],
+      ["Claude & GPT · 5-hour", 0, null],
+      ["Claude & GPT · Weekly", 0, null],
+    ],
+  );
+});
+
+test("parseAntigravityTier prefers paidTier over currentTier and extracts project", () => {
+  assert.deepEqual(
+    parseAntigravityTier({
+      currentTier: { id: "free-tier", name: "Antigravity" },
+      paidTier: { id: "g1-ultra-lite-tier", name: "Google AI Ultra" },
+      cloudaicompanionProject: "aicode-consumers",
+    }),
+    { planLabel: "Ultra Lite", projectId: "aicode-consumers" },
+  );
+  assert.deepEqual(
+    parseAntigravityTier({
+      currentTier: { id: "free-tier", name: "Antigravity" },
+    }),
+    { planLabel: "Free", projectId: null },
+  );
+});
+
+test("loadCliproxyCredentials enriches Antigravity credentials via api-call", async () => {
+  const future5h = new Date(NOW.getTime() + 2 * 3_600_000).toISOString();
+  const futureWeek = new Date(NOW.getTime() + 6 * 86_400_000).toISOString();
+  const config = { baseUrl: "https://p.example:8317", managementKey: "secret" };
+  const fetchImpl = async (
+    url: string,
+    init: { method?: string; headers: Record<string, string>; body?: string },
+  ) => {
+    if (url.endsWith("/v0/management/auth-files")) {
+      return {
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            files: [
+              {
+                provider: "antigravity",
+                id: "antigravity-1.json",
+                email: "me@example.com",
+                auth_index: "idx_1",
+                project_id: "proj_1",
+                status: "active",
+                disabled: false,
+                success: 17,
+                failed: 0,
+              },
+            ],
+          }),
+      };
+    }
+    assert.equal(init.method, "POST");
+    const req = JSON.parse(init.body ?? "{}") as { url: string; auth_index: string };
+    assert.equal(req.auth_index, "idx_1");
+    if (req.url.includes("loadCodeAssist")) {
+      return {
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            status_code: 200,
+            body: JSON.stringify({
+              paidTier: { id: "g1-ultra-lite-tier", name: "Google AI Ultra" },
+            }),
+          }),
+      };
+    }
+    return {
+      status: 200,
+      text: async () =>
+        JSON.stringify({
+          status_code: 200,
+          body: JSON.stringify({
+            groups: [
+              {
+                displayName: "Gemini Models",
+                buckets: [
+                  {
+                    bucketId: "gemini-5h",
+                    window: "5h",
+                    resetTime: future5h,
+                    remainingFraction: 0.5,
+                  },
+                  {
+                    bucketId: "gemini-weekly",
+                    window: "weekly",
+                    resetTime: futureWeek,
+                    remainingFraction: 0.9,
+                  },
+                ],
+              },
+              {
+                displayName: "Claude and GPT models",
+                buckets: [
+                  {
+                    bucketId: "3p-5h",
+                    window: "5h",
+                    resetTime: future5h,
+                    remainingFraction: 0.4,
+                  },
+                ],
+              },
+            ],
+          }),
+        }),
+    };
+  };
+
+  const credentials = await loadCliproxyCredentials(config, fetchImpl, NOW);
+  const usage = toRawUsage(credentials, "antigravity");
+  assert.equal(usage.status, "ok");
+  assert.equal(usage.planLabel, "Ultra Lite");
+  assert.equal(usage.accountEmail, "me@example.com");
+
+  const panel = normalizeUsage(
+    { antigravity: usage },
+    { id: null, name: "CLIProxyAPI" },
+    NOW,
+  ).providers.find((provider) => provider.id === "antigravity");
+  assert.ok(panel);
+  const paces = sidebarWindowPaces(panel, NOW);
+  assert.equal(paces.session?.window.label, "Gemini · 5-hour");
+  assert.equal(paces.weekly?.window.label, "Gemini · Weekly");
+  assert.equal(paces.extras.length, 1);
+  assert.equal(paces.extras[0]?.window.label, "Claude & GPT · 5-hour");
+  // 3h elapsed out of 5h (60%) at 60% used -> projected 100% (at_risk), not 7-day pace.
+  assert.equal(paces.extras[0]?.pace.status, "at_risk");
 });

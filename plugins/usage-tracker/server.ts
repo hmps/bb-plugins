@@ -128,11 +128,18 @@ export default function plugin(bb: BbPluginApi) {
       description: "Show Codex usage in the sidebar footer.",
       default: true,
     },
+    enableAntigravity: {
+      type: "boolean",
+      label: "Enable Antigravity",
+      description:
+        "Show Antigravity usage from CLIProxyAPI in the sidebar footer.",
+      default: true,
+    },
     usageSource: {
       type: "select",
       label: "Usage source",
       description:
-        "Where Claude and Codex usage comes from. CLIProxyAPI needs the URL and management key below.",
+        "Where Claude, Codex, and Antigravity usage comes from. CLIProxyAPI needs the URL and management key below.",
       options: ["BB", "CLIProxyAPI"],
       default: "BB",
     },
@@ -163,9 +170,17 @@ export default function plugin(bb: BbPluginApi) {
 
   bb.rpc.register(usageRpcContract, {
     async getPreferences() {
+      const values = await settings.get();
+      const cliproxyConfigured = (await cliproxyConfig()) !== null;
+      const usingCliproxy =
+        values.usageSource === "CLIProxyAPI" && cliproxyConfigured;
       return {
-        enabledProviderIds: enabledSidebarProviderIds(await settings.get()),
-        cliproxyConfigured: (await cliproxyConfig()) !== null,
+        enabledProviderIds: enabledSidebarProviderIds({
+          enableClaudeCode: values.enableClaudeCode,
+          enableCodex: values.enableCodex,
+          enableAntigravity: values.enableAntigravity && usingCliproxy,
+        }),
+        cliproxyConfigured,
       };
     },
     async getCliproxy() {
@@ -201,6 +216,7 @@ export default function plugin(bb: BbPluginApi) {
           response = {
             claudeCode: toRawUsage(credentials, "claude"),
             codex: toRawUsage(credentials, "codex"),
+            antigravity: toRawUsage(credentials, "antigravity"),
           };
         } catch (error) {
           const failure = {
@@ -208,7 +224,11 @@ export default function plugin(bb: BbPluginApi) {
             message:
               error instanceof CliproxyError ? error.message : "CLIProxyAPI failed.",
           };
-          response = { claudeCode: failure, codex: failure };
+          response = {
+            claudeCode: failure,
+            codex: failure,
+            antigravity: failure,
+          };
         }
         return normalizeUsage(response, { id: null, name: "CLIProxyAPI" }, now);
       }

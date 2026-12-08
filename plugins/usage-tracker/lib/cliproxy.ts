@@ -6,7 +6,29 @@ const CACHE_TTL_MS = 20_000;
 /** After a rejected key, wait this long. The proxy bans IPs that fail repeatedly. */
 export const REJECTED_KEY_BACKOFF_MS = 30 * 60_000;
 
-export type CliproxyProvider = "claude" | "codex";
+export type CliproxyProvider = "claude" | "codex" | "antigravity";
+
+const ANTIGRAVITY_QUOTA_URLS = [
+  "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
+  "https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:retrieveUserQuotaSummary",
+  "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
+] as const;
+
+const ANTIGRAVITY_LOAD_CODE_ASSIST_URL =
+  "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist";
+
+const ANTIGRAVITY_HEADERS: Record<string, string> = {
+  Authorization: "Bearer $TOKEN$",
+  "Content-Type": "application/json",
+  "User-Agent": "antigravity/hub/2.23.0 darwin/arm64",
+};
+
+const ANTIGRAVITY_PLAN_LABELS: Record<string, string> = {
+  "free-tier": "Free",
+  "g1-pro-tier": "Pro",
+  "g1-ultra-tier": "Ultra",
+  "g1-ultra-lite-tier": "Ultra Lite",
+};
 
 export interface CliproxyRequestBucket {
   time: string;
@@ -203,6 +225,145 @@ function codexWindows(
   return windows;
 }
 
+function antigravityGroupLabel(displayName: string): string {
+  const trimmed = displayName.trim();
+  if (/^gemini/iu.test(trimmed)) return "Gemini";
+  if (/claude.*gpt|gpt.*claude/iu.test(trimmed)) return "Claude & GPT";
+  return trimmed.replace(/\s+models$/iu, "") || "Antigravity";
+}
+
+function antigravityBucketOrder(windowName: string): number {
+  const normalized = windowName.trim().toLowerCase();
+  if (
+    normalized === "5h" ||
+    normalized === "five-hour" ||
+    normalized === "five_hour"
+  ) {
+    return 0;
+  }
+  if (normalized === "weekly" || normalized === "week") return 1;
+  return 2;
+}
+
+function antigravityWindowLabel(
+  groupLabel: string,
+  multiGroup: boolean,
+  windowName: string,
+  fallback: string,
+): string {
+  const normalized = windowName.trim().toLowerCase();
+  let suffix: string;
+  if (
+    normalized === "5h" ||
+    normalized === "five-hour" ||
+    normalized === "five_hour"
+  ) {
+    suffix = multiGroup ? "5-hour" : "5-hour limit";
+  } else if (normalized === "weekly" || normalized === "week") {
+    suffix = multiGroup ? "Weekly" : "Weekly limit";
+  } else {
+    suffix = fallback || windowName || "Quota";
+  }
+  return multiGroup ? `${groupLabel} · ${suffix}` : suffix;
+}
+
+function parseIsoMs(value: string): number | null {
+  const trimmed = value.trim();
+  if (trimmed === "") return null;
+  const normalized = trimmed.replace(/(\.\d{6})\d+/u, "$1");
+  const ms = Date.parse(normalized);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/** Parse the response body of `v1internal:retrieveUserQuotaSummary`. */
+export function parseAntigravityQuota(
+  body: unknown,
+  now: Date = new Date(),
+): RawUsageWindow[] | null {
+  const groups = record(body)?.groups;
+  if (!Array.isArray(groups)) return null;
+
+  const validGroups = groups
+    .map((raw) => record(raw))
+    .filter((entry): entry is Record<string, unknown> => entry !== null);
+  const multiGroup = validGroups.length > 1;
+  const windows: RawUsageWindow[] = [];
+  const seen = new Set<string>();
+
+  for (const group of validGroups) {
+    const groupLabel = antigravityGroupLabel(
+      str(group.displayName) || str(group.display_name),
+    );
+    const rawBuckets = Array.isArray(group.buckets) ? group.buckets : [];
+    const buckets = rawBuckets
+      .map((raw) => record(raw))
+      .filter((entry): entry is Record<string, unknown> => entry !== null)
+      .sort(
+        (left, right) =>
+          antigravityBucketOrder(str(left.window)) -
+          antigravityBucketOrder(str(right.window)),
+      );
+
+    for (const bucket of buckets) {
+      const remaining = num(
+        bucket.remainingFraction ?? bucket.remaining_fraction,
+      );
+      if (remaining === null) continue;
+      const clampedRemaining = Math.min(1, Math.max(0, remaining));
+      const windowName = str(bucket.window);
+      const fallback =
+        str(bucket.displayName) ||
+        str(bucket.display_name) ||
+        str(bucket.bucketId) ||
+        str(bucket.bucket_id);
+      const label = antigravityWindowLabel(
+        groupLabel,
+        multiGroup,
+        windowName,
+        fallback,
+      );
+      if (seen.has(label)) continue;
+      seen.add(label);
+
+      const resetMs = parseIsoMs(
+        str(bucket.resetTime) || str(bucket.reset_time),
+      );
+      if (resetMs !== null && resetMs <= now.getTime()) {
+        windows.push({ label, usedPercent: 0, resetsAt: null });
+      } else {
+        windows.push({
+          label,
+          usedPercent: (1 - clampedRemaining) * 100,
+          resetsAt: resetMs === null ? null : new Date(resetMs).toISOString(),
+        });
+      }
+    }
+  }
+
+  return windows.length === 0 ? null : windows;
+}
+
+/** Parse the response body of `v1internal:loadCodeAssist`. */
+export function parseAntigravityTier(body: unknown): {
+  planLabel: string | null;
+  projectId: string | null;
+} {
+  const data = record(body);
+  if (data === null) return { planLabel: null, projectId: null };
+  const paidTier = record(data.paidTier ?? data.paid_tier);
+  const currentTier = record(data.currentTier ?? data.current_tier);
+  const tier = str(paidTier?.id) !== "" ? paidTier : currentTier;
+  const tierId = str(tier?.id);
+  const planLabel =
+    (tierId !== "" ? ANTIGRAVITY_PLAN_LABELS[tierId] : undefined) ??
+    (str(tier?.name) || null);
+  const projectId =
+    str(data.cloudaicompanionProject) ||
+    str(data.cloudaicompanion_project) ||
+    null;
+  return { planLabel, projectId };
+}
+
 function planLabel(file: Record<string, unknown>): string | null {
   const plan = str(record(file.id_token)?.plan_type);
   return plan === "" ? null : plan.charAt(0).toUpperCase() + plan.slice(1);
@@ -315,8 +476,174 @@ export function toRawUsage(
 
 export type FetchLike = (
   url: string,
-  init: { headers: Record<string, string>; signal: AbortSignal },
+  init: {
+    method?: string;
+    headers: Record<string, string>;
+    body?: string;
+    signal: AbortSignal;
+  },
 ) => Promise<{ status: number; text(): Promise<string> }>;
+
+function parseJsonBody(value: unknown): unknown {
+  if (typeof value === "string") {
+    try {
+      return JSON.parse(value);
+    } catch {
+      return null;
+    }
+  }
+  return value;
+}
+
+async function proxyApiCall(
+  config: CliproxyConfig,
+  fetchImpl: FetchLike,
+  payload: {
+    auth_index: string;
+    method: string;
+    url: string;
+    header: Record<string, string>;
+    data: string;
+  },
+): Promise<{ statusCode: number; body: unknown } | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    const response = await fetchImpl(`${config.baseUrl}/v0/management/api-call`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${config.managementKey}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    if (response.status !== 200) return null;
+    const text = (await response.text()).slice(0, MAX_BODY_BYTES);
+    const envelope = record(parseJsonBody(text));
+    if (envelope === null) return null;
+    const statusCode = num(envelope.status_code);
+    if (statusCode === null) return null;
+    return { statusCode, body: parseJsonBody(envelope.body) };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchAntigravityQuota(
+  config: CliproxyConfig,
+  fetchImpl: FetchLike,
+  authIndex: string,
+  projectId: string,
+  now: Date,
+): Promise<RawUsageWindow[] | null> {
+  const data = JSON.stringify({ project: projectId });
+  for (const url of ANTIGRAVITY_QUOTA_URLS) {
+    const result = await proxyApiCall(config, fetchImpl, {
+      auth_index: authIndex,
+      method: "POST",
+      url,
+      header: ANTIGRAVITY_HEADERS,
+      data,
+    });
+    if (result === null || result.statusCode < 200 || result.statusCode >= 300) {
+      continue;
+    }
+    const windows = parseAntigravityQuota(result.body, now);
+    if (windows !== null) return windows;
+  }
+  return null;
+}
+
+async function enrichAntigravityCredentials(
+  config: CliproxyConfig,
+  fetchImpl: FetchLike,
+  rawBody: unknown,
+  credentials: CliproxyCredential[],
+  now: Date,
+): Promise<CliproxyCredential[]> {
+  const rawFiles = record(rawBody)?.files;
+  if (!Array.isArray(rawFiles)) return credentials;
+
+  const metaById = new Map<string, { authIndex: string; projectId: string }>();
+  for (const raw of rawFiles) {
+    const file = record(raw);
+    if (file === null || str(file.provider) !== "antigravity") continue;
+    const id = str(file.id) || str(file.name);
+    const authIndex = str(file.auth_index);
+    const projectId = str(file.project_id);
+    if (id !== "" && authIndex !== "") {
+      metaById.set(id, { authIndex, projectId });
+    }
+  }
+
+  return Promise.all(
+    credentials.map(async (credential) => {
+      if (
+        credential.provider !== "antigravity" ||
+        credential.disabled ||
+        (credential.status !== "" && credential.status !== "active")
+      ) {
+        return credential;
+      }
+      const meta = metaById.get(credential.id);
+      if (meta === undefined) return credential;
+
+      const tierPromise = proxyApiCall(config, fetchImpl, {
+        auth_index: meta.authIndex,
+        method: "POST",
+        url: ANTIGRAVITY_LOAD_CODE_ASSIST_URL,
+        header: ANTIGRAVITY_HEADERS,
+        data: JSON.stringify({ metadata: { ideType: "ANTIGRAVITY" } }),
+      }).then((result) =>
+        result !== null && result.statusCode >= 200 && result.statusCode < 300
+          ? parseAntigravityTier(result.body)
+          : { planLabel: null, projectId: null },
+      );
+
+      let windows: RawUsageWindow[] | null;
+      let tier: { planLabel: string | null; projectId: string | null };
+      if (meta.projectId !== "") {
+        [windows, tier] = await Promise.all([
+          fetchAntigravityQuota(
+            config,
+            fetchImpl,
+            meta.authIndex,
+            meta.projectId,
+            now,
+          ),
+          tierPromise,
+        ]);
+      } else {
+        tier = await tierPromise;
+        windows =
+          tier.projectId === null
+            ? null
+            : await fetchAntigravityQuota(
+                config,
+                fetchImpl,
+                meta.authIndex,
+                tier.projectId,
+                now,
+              );
+      }
+
+      if (windows === null) {
+        return {
+          ...credential,
+          planLabel: tier.planLabel ?? credential.planLabel,
+        };
+      }
+      return {
+        ...credential,
+        planLabel: tier.planLabel ?? credential.planLabel,
+        windows,
+      };
+    }),
+  );
+}
 
 interface CacheEntry {
   at: number;
@@ -384,7 +711,14 @@ export async function loadCliproxyCredentials(
     } catch {
       throw new CliproxyError("CLIProxyAPI returned a response that is not JSON.");
     }
-    const credentials = parseAuthFiles(body, now);
+    const parsed = parseAuthFiles(body, now);
+    const credentials = await enrichAntigravityCredentials(
+      config,
+      fetchImpl,
+      body,
+      parsed,
+      now,
+    );
     cache.set(key, { at: now.getTime(), credentials });
     return credentials;
   } catch (error) {
