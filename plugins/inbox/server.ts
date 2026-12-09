@@ -20,6 +20,7 @@ import {
   type BbPluginApi,
 } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+import { OPEN_INBOX } from "./navigation";
 import {
   buildCardResponse,
   cardFields,
@@ -1295,8 +1296,19 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
     bb.cli.register(
       defineCli({
         name: "inbox",
-        summary: "The user's inbox: list, add, and close items that wait on the user",
+        summary: "Open the Inbox page or manage items that wait on the user",
         commands: {
+          open: cliCommand({
+            summary: "Show the Inbox page in connected bb apps",
+            options: { json },
+            run({ options }) {
+              bb.realtime.publish(OPEN_INBOX, null);
+              return {
+                exitCode: 0,
+                stdout: options.json ? '{"ok":true}\n' : "Inbox open request sent.\n",
+              };
+            },
+          }),
           list: cliCommand({
             summary: "List open inbox items (newest ask first)",
             options: {

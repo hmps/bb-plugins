@@ -1071,6 +1071,18 @@ describe("detection", () => {
 });
 
 describe("CLI", () => {
+  it("sends one Inbox navigation signal without a thread", async () => {
+    const t = await setup();
+    const before = t.harness.realtimeSignals.length;
+    const result = await t.harness.behavior.runCli(["open", "--json"]);
+
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({ ok: true });
+    expect(t.harness.realtimeSignals.slice(before)).toEqual([
+      { channel: "open-inbox", payload: null },
+    ]);
+  });
+
   it("lists open items as cliItemSchema JSON; --all adds snoozed", async () => {
     const t = await setup();
     await t.harness.behavior.callAgentTool(TOOL_NAME, { kind: "do", question: "One" }, { threadId: "thr_a" });

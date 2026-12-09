@@ -16,9 +16,11 @@ import {
   definePluginApp,
   experimental_useSidebarThreadSplit,
   useBbNavigate,
+  useRealtime,
   type PluginNavPanelProps,
 } from "@get-bb/plugin-sdk/app";
 import type { CardDecision, CloseReason, Item, ItemKind } from "./contract";
+import { OPEN_INBOX } from "./navigation";
 import {
   KIND_LABELS,
   SOURCE_LABELS,
@@ -1643,8 +1645,20 @@ function TrayIcon({ className }: { className?: string }) {
   return <TrayGlyph className={className} />;
 }
 
+function InboxNavigation() {
+  const navigate = useBbNavigate();
+  useRealtime(OPEN_INBOX, () => {
+    navigate.toPluginPanel(PANEL_PATH, { subPath: "" });
+  });
+  return null;
+}
+
 export default definePluginApp((app) => {
   app.experimental_icons.register({ name: TRAY_ICON, component: TrayIcon });
+  app.slots.experimental_appOverlay({
+    id: "inbox-navigation",
+    component: InboxNavigation,
+  });
   app.slots.navPanel({
     id: PANEL_ID,
     title: "Inbox",

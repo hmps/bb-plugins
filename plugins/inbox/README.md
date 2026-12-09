@@ -165,6 +165,7 @@ bb plugin config inbox set pings false
 ## CLI
 
 ```
+bb inbox open [--json]
 bb inbox list [--json] [--thread <id>] [--project <id>] [--all] [--limit <n>]
 bb inbox ask --kind <decide|approve|do> --question <q> [--context <md>]
              [--key <key>] [--option <o>]... [--recommendation <r>] [--ref <ref>] [--thread <id>] [--json]
@@ -176,6 +177,9 @@ bb inbox examples delete <rej-id> [--json]
 bb inbox status [--json]
 bb inbox detections [--limit <n>] [--json]
 ```
+
+`bb inbox open` shows the Inbox page in apps connected when the server sends
+the request. With `--json`, `{"ok":true}` confirms that the server sent it.
 
 `bb inbox list --json` prints an array that matches `cliItemSchema` in
 `contract.ts` exactly. Starbase reads it; fields are only added, never

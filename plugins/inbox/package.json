@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-inbox",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "type": "module",
   "engines": {
     "bb": ">=0.50",
@@ -8,7 +8,7 @@
   },
   "bb": {
     "name": "Inbox",
-    "description": "One place for everything that waits on you. Mirrors decision cards from every thread, gives agents an inbox_ask tool, detects asks in final replies with an optional OpenAI key, and pings once per new item. Answers go back to the source thread. Dismiss is silent; Reject stores the reason as a labeled example that detection and agents read. Adds `bb inbox list|ask|close|dismiss|reject|examples`.",
+    "description": "One place for everything that waits on you. Mirrors decision cards from every thread, gives agents an inbox_ask tool, detects asks in final replies with an optional OpenAI key, and pings once per new item. Answers go back to the source thread. Dismiss is silent; Reject stores the reason as a labeled example that detection and agents read. Adds `bb inbox open|list|ask|close|dismiss|reject|examples`.",
     "branding": {
       "icon": "./assets/inbox.svg"
     },

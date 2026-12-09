@@ -70,6 +70,7 @@ All commands take `--json`. Errors exit non-zero; with `--json` the error is a
 `{"ok": false, "error": {code, message, hint}}` envelope.
 
 ```bash
+bb inbox open                       # show the Inbox page in connected bb apps
 bb inbox list                       # open items (not snoozed), newest ask first
 bb inbox list --all                 # open and snoozed
 bb inbox list --thread thr_abc --json
