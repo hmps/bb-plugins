@@ -12,12 +12,15 @@ export function greetingFor(hour: number): string {
   return "Working late";
 }
 
-/** "Thursday, 10 December", for the second greeting line without a name. */
+/** The page is in English, so its dates are too, whatever the system locale. */
+export const DATE_LOCALE = "en-US";
+
+/** "Thursday, December 10", for the second greeting line without a name. */
 export function dayLine(now: number): string {
-  return new Date(now).toLocaleDateString(undefined, {
+  return new Date(now).toLocaleDateString(DATE_LOCALE, {
     weekday: "long",
-    day: "numeric",
     month: "long",
+    day: "numeric",
   });
 }
 
@@ -36,14 +39,20 @@ function plural(n: number, one: string, many: string): string {
 
 export function clip(text: string, max: number): string {
   const line = text.replace(/\s+/g, " ").trim();
-  return line.length <= max ? line : `${line.slice(0, max - 1).trimEnd()}…`;
+  if (line.length <= max) return line;
+  // Cut at a word boundary when one is near, not inside a word.
+  const head = line.slice(0, max - 1);
+  const space = head.lastIndexOf(" ");
+  const cut = space >= max * 0.6 ? head.slice(0, space) : head;
+  return `${cut.replace(/[\s,;:.-]+$/, "")}…`;
 }
 
 export interface SummaryInput {
   inboxAvailable: boolean;
-  open: readonly Pick<HomeItem, "question" | "readAt">[];
+  open: readonly Pick<HomeItem, "kind" | "projectName" | "readAt">[];
   snoozedCount: number;
-  moving: readonly { title: string }[];
+  /** Threads that run now. */
+  runningCount: number;
 }
 
 export interface Summary {
@@ -51,15 +60,53 @@ export interface Summary {
   checked: string;
   /** "Three things are ready for your review." */
   ready: string;
-  /** "Deploy is moving; Fix login needs you; 1 snoozed", or null. */
+  /**
+   * "3 decisions and 1 approval across web and api. 2 of them are new.", or
+   * null. Built from whole words and names only: it never cuts text.
+   */
   hint: string | null;
 }
 
+/** "a", "a and b", "a, b, and c". */
+export function listWords(words: readonly string[]): string {
+  if (words.length <= 1) return words[0] ?? "";
+  if (words.length === 2) return `${words[0]} and ${words[1]}`;
+  return `${words.slice(0, -1).join(", ")}, and ${words.at(-1)}`;
+}
+
+const KIND_NOUNS: Record<KnownKind, [one: string, many: string]> = {
+  decide: ["decision", "decisions"],
+  approve: ["approval", "approvals"],
+  do: ["to-do", "to-dos"],
+};
+
+/** Projects named in full before "and N more". */
+const PROJECTS_NAMED = 2;
+
+/** "across web, api, and 3 more", most items first; null with no project. */
+function projectPhrase(open: SummaryInput["open"]): string | null {
+  const counts = new Map<string, number>();
+  for (const item of open) {
+    const name = item.projectName?.trim();
+    if (name) counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  const names = [...counts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([name]) => name);
+  if (names.length === 0) return null;
+  if (names.length === 1) return `in ${names[0]}`;
+  // "and 1 more" reads worse than the third name, so name up to three.
+  if (names.length <= PROJECTS_NAMED + 1) return `across ${listWords(names)}`;
+  const rest = names.length - PROJECTS_NAMED;
+  return `across ${listWords([...names.slice(0, PROJECTS_NAMED), `${rest} more`])}`;
+}
+
 /** The two summary lines and the small hint under them. Deterministic. */
-export function summarize({ inboxAvailable, open, snoozedCount, moving }: SummaryInput): Summary {
-  const running = moving.length;
+export function summarize({ inboxAvailable, open, snoozedCount, runningCount }: SummaryInput): Summary {
   const runningPart =
-    running > 0 ? `${running} running ${plural(running, "thread", "threads")}` : null;
+    runningCount > 0
+      ? `${runningCount} running ${plural(runningCount, "thread", "threads")}`
+      : null;
 
   const checked = inboxAvailable
     ? `I checked your inbox${runningPart ? ` and ${runningPart}` : ""}.`
@@ -71,25 +118,34 @@ export function summarize({ inboxAvailable, open, snoozedCount, moving }: Summar
   else if (open.length === 1) ready = "One thing is ready for your review.";
   else ready = `${countWord(open.length)} things are ready for your review.`;
 
-  const hints: string[] = [];
-  if (running > 0) {
-    const first = clip(moving[0]!.title, 32);
-    hints.push(running === 1 ? `${first} is moving` : `${first} and ${running - 1} more are moving`);
+  if (!inboxAvailable) return { checked, ready, hint: null };
+
+  const sentences: string[] = [];
+  if (open.length > 0) {
+    const kinds = (["decide", "approve", "do"] as const)
+      .map((kind) => {
+        const n = open.filter((item) => kindOf(item) === kind).length;
+        const [one, many] = KIND_NOUNS[kind];
+        return n > 0 ? `${n} ${plural(n, one, many)}` : null;
+      })
+      .filter((part): part is string => part !== null);
+    const where = projectPhrase(open);
+    sentences.push(`${listWords(kinds)}${where ? ` ${where}` : ""}.`);
+
+    const unread = open.filter((item) => item.readAt === null).length;
+    // All new or none new says nothing the dots do not show.
+    if (unread > 0 && unread < open.length) {
+      sentences.push(`${unread} of them ${plural(unread, "is", "are")} new.`);
+    }
   }
-  // Unread asks first: they are what the user has not seen yet.
-  const pressing = [
-    ...open.filter((item) => item.readAt === null),
-    ...open.filter((item) => item.readAt !== null),
-  ].slice(0, 2);
-  if (pressing.length > 0) {
-    const names = pressing.map((item) => clip(item.question, 36));
-    hints.push(
-      names.length === 1 ? `${names[0]} needs you` : `${names[0]} and ${names[1]} need you`,
+  if (snoozedCount > 0) {
+    sentences.push(
+      open.length > 0
+        ? `${snoozedCount} more ${plural(snoozedCount, "is", "are")} snoozed.`
+        : `${snoozedCount} ${plural(snoozedCount, "item is", "items are")} snoozed for later.`,
     );
   }
-  if (snoozedCount > 0) hints.push(`${snoozedCount} snoozed`);
-
-  return { checked, ready, hint: hints.length > 0 ? hints.join("; ") : null };
+  return { checked, ready, hint: sentences.length > 0 ? sentences.join(" ") : null };
 }
 
 // ---------------------------------------------------------------------------

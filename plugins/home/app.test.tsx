@@ -6,7 +6,7 @@ import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 import type { HomeItem, Overview } from "./contract";
 import { resetHomeStore } from "./hooks/use-home";
-import { greetingFor } from "./lib/home";
+import { clip, dayLine, greetingFor, summarize } from "./lib/home";
 
 const app = await loadPluginApp(() => import("./app"));
 const panel = app.navPanels[0]!;
@@ -202,9 +202,9 @@ describe("page layout", () => {
     const summary = screen.getByTestId("home-summary");
     expect(summary.textContent).toContain("I checked your inbox and 1 running thread.");
     expect(summary.textContent).toContain("Four things are ready for your review.");
-    expect(summary.textContent).toContain("Refactor auth is moving");
-    // The unread ask comes first in the hint.
-    expect(summary.textContent).toContain("Ship it now? and Pick a database need you");
+    expect(summary.textContent).toContain(
+      "2 decisions, 1 approval, and 1 to-do in web. 1 of them is new.",
+    );
 
     const closed = screen.getAllByTestId("home-checklist-closed");
     expect(closed.map((row) => row.textContent)).toEqual(["Rename the repo"]);
@@ -404,5 +404,70 @@ describe("badge", () => {
     }
     renderSlot({ component: Probe }, {}, { rpc: rpcFor() });
     await waitFor(() => expect(value).toMatchObject({ count: 4, tone: "warning" }));
+  });
+});
+
+describe("summary text", () => {
+  const open = (kind: string, projectName: string | null, readAt: number | null = NOW) => ({
+    kind,
+    projectName,
+    readAt,
+  });
+  const base = { inboxAvailable: true, snoozedCount: 0, runningCount: 0 };
+
+  it("breaks a large inbox down by kind and project, in whole words", () => {
+    const items = [
+      ...Array.from({ length: 14 }, () => open("decide", "vaam-main")),
+      ...Array.from({ length: 9 }, () => open("approve", "hmps.se")),
+      ...Array.from({ length: 4 }, () => open("do", "bb-plugins", null)),
+      open("decide", "starbase"),
+      open("decide", "handla"),
+      open("decide", null),
+    ];
+    const summary = summarize({ ...base, open: items, snoozedCount: 2, runningCount: 4 });
+    expect(summary.checked).toBe("I checked your inbox and 4 running threads.");
+    expect(summary.ready).toBe("30 things are ready for your review.");
+    expect(summary.hint).toBe(
+      "17 decisions, 9 approvals, and 4 to-dos across vaam-main, hmps.se, and 3 more. " +
+        "4 of them are new. 2 more are snoozed.",
+    );
+    expect(summary.hint).not.toContain("…");
+  });
+
+  it("names up to three projects and reads well for one item", () => {
+    expect(
+      summarize({
+        ...base,
+        open: [open("approve", "a"), open("do", "b"), open("do", "b"), open("do", "c")],
+      }).hint,
+    ).toBe("1 approval and 3 to-dos across b, a, and c.");
+    expect(summarize({ ...base, open: [open("decide", null, null)] })).toEqual({
+      checked: "I checked your inbox.",
+      ready: "One thing is ready for your review.",
+      hint: "1 decision.",
+    });
+  });
+
+  it("handles an empty inbox, snoozed items, and a missing Inbox", () => {
+    expect(summarize({ ...base, open: [] }).hint).toBeNull();
+    expect(summarize({ ...base, open: [], snoozedCount: 1 }).hint).toBe(
+      "1 item is snoozed for later.",
+    );
+    expect(summarize({ ...base, inboxAvailable: false, open: [], runningCount: 1 })).toEqual({
+      checked: "I could not reach your inbox, but I see 1 running thread.",
+      ready: "Your open items show here once the Inbox runs.",
+      hint: null,
+    });
+  });
+
+  it("writes the date in English", () => {
+    expect(dayLine(new Date(2026, 11, 10, 15).getTime())).toBe("Thursday, December 10");
+  });
+
+  it("cuts long pill labels at a word boundary", () => {
+    expect(clip("Use the managed Postgres cluster in the EU region", 30)).toBe(
+      "Use the managed Postgres…",
+    );
+    expect(clip("Short", 30)).toBe("Short");
   });
 });

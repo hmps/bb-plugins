@@ -28,6 +28,7 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import type { HomeItem } from "./contract";
 import {
+  DATE_LOCALE,
   KIND_LABELS,
   actionsFor,
   breadcrumb,
@@ -83,6 +84,32 @@ const COLUMN =
 
 // ---------------------------------------------------------------------------
 // Small parts
+
+/**
+ * One quiet hue per kind, as the Inbox page uses: blue decisions, coral
+ * approvals, gold to-dos. Host theme tokens only, so both themes work.
+ */
+const KIND_CHIP: Record<KnownKind, string> = {
+  decide: "bg-timeline-accent/10 text-timeline-accent",
+  approve: "bg-attention/10 text-attention",
+  do: "bg-warning/10 text-warning-text",
+};
+
+function KindChip({ kind, className }: { kind: KnownKind; className?: string }) {
+  return (
+    <span
+      className={cn("grid shrink-0 place-items-center rounded-lg", KIND_CHIP[kind], className)}
+      title={KIND_LABELS[kind]}
+    >
+      <KindGlyph kind={kind} className="size-4" />
+    </span>
+  );
+}
+
+/** Unread: a warm dot, the colour of "this needs you". */
+function UnreadDot() {
+  return <span className="size-2 shrink-0 rounded-full bg-attention" aria-label="Unread" />;
+}
 
 function KindGlyph({ kind, className }: { kind: KnownKind; className?: string }) {
   if (kind === "approve") return <ApproveGlyph className={className} />;
@@ -143,7 +170,7 @@ function Pill({
       className={cn(
         PILL,
         suggested
-          ? "border-foreground/25 bg-muted text-foreground hover:bg-state-hover"
+          ? "border-timeline-accent/35 bg-timeline-accent/10 text-foreground hover:bg-timeline-accent/15"
           : "border-border bg-transparent text-foreground hover:bg-state-hover",
       )}
     >
@@ -209,7 +236,7 @@ function Checklist({
             className="flex items-center gap-3 px-2 py-1.5"
             data-testid="home-checklist-closed"
           >
-            <span className="grid size-8 shrink-0 place-items-center rounded-full border border-border text-muted-foreground">
+            <span className="grid size-8 shrink-0 place-items-center rounded-full bg-success/10 text-success">
               <CheckGlyph className="size-3.5" strokeWidth={2.5} />
             </span>
             <span className="min-w-0 truncate text-[15px] text-muted-foreground line-through decoration-muted-foreground/60">
@@ -232,20 +259,12 @@ function Checklist({
                   active && "bg-state-active",
                 )}
               >
-                <span
-                  className="grid size-8 shrink-0 place-items-center rounded-lg border border-border bg-card text-muted-foreground group-hover:text-foreground"
-                  title={KIND_LABELS[kind]}
-                >
-                  <KindGlyph kind={kind} className="size-4" />
-                </span>
+                <KindChip kind={kind} className="size-8" />
                 <span className="min-w-0 flex-1 truncate text-[15px] text-foreground">
                   {item.question}
                 </span>
                 {item.readAt === null && (
-                  <span
-                    className="size-1.5 shrink-0 rounded-full bg-foreground"
-                    aria-label="Unread"
-                  />
+                  <UnreadDot />
                 )}
               </button>
             </li>
@@ -287,7 +306,16 @@ function MovingList({
   return (
     <section aria-labelledby="home-moving-heading" data-testid="home-moving">
       <div className="mb-2 flex items-baseline justify-between gap-3">
-        <h2 id="home-moving-heading" className="text-sm font-medium text-muted-foreground">
+        <h2
+          id="home-moving-heading"
+          className="flex items-center gap-2 text-sm font-medium text-muted-foreground"
+        >
+          {threads.length > 0 && (
+            <span className="relative flex size-2" aria-hidden="true">
+              <span className="absolute inline-flex size-full rounded-full bg-success/50 motion-safe:animate-ping" />
+              <span className="relative inline-flex size-2 rounded-full bg-success" />
+            </span>
+          )}
           Moving
         </h2>
         {threads.length > 0 && (
@@ -316,7 +344,7 @@ function MovingList({
                     {thread.indicator !== "none" ? (
                       <ThreadStatusGlyph indicator={thread.indicator} size="compact" />
                     ) : (
-                      <span className="size-1.5 animate-pulse rounded-full bg-foreground/60" />
+                      <span className="size-1.5 rounded-full bg-success motion-safe:animate-pulse" />
                     )}
                   </span>
                   <span className="min-w-0 flex-1 truncate text-[15px] text-foreground">
@@ -410,7 +438,7 @@ function SnoozeMenu({
             >
               {choice.label}
               <span className="text-xs text-muted-foreground">
-                {new Date(choice.until).toLocaleString(undefined, {
+                {new Date(choice.until).toLocaleString(DATE_LOCALE, {
                   weekday: "short",
                   hour: "2-digit",
                   minute: "2-digit",
@@ -485,20 +513,18 @@ function ItemCard({
       className={cn(
         "scroll-mt-6 overflow-hidden rounded-xl border bg-card text-card-foreground transition-[border-color,box-shadow] duration-200",
         highlighted
-          ? "border-foreground/40 ring-2 ring-ring/40"
+          ? "border-timeline-accent/50 ring-2 ring-timeline-accent/30"
           : "border-border hover:border-foreground/20",
         busy && "opacity-70",
       )}
     >
       <header className="flex items-center gap-3 border-b border-border bg-muted/40 py-3 pl-6 pr-3">
-        <span className="shrink-0 text-muted-foreground" title={KIND_LABELS[kind]}>
-          <KindGlyph kind={kind} className="size-4" />
-        </span>
+        <KindChip kind={kind} className="size-7" />
         <h3 className="min-w-0 flex-1 text-[15px] font-medium leading-snug text-foreground">
           {item.question}
         </h3>
         {unread && (
-          <span className="size-1.5 shrink-0 rounded-full bg-foreground" aria-label="Unread" />
+          <UnreadDot />
         )}
         <div className="-my-1 flex shrink-0 items-center">
           <SnoozeMenu
@@ -590,7 +616,7 @@ function EmptyCards({ inboxAvailable, notice }: { inboxAvailable: boolean; notic
       className="rounded-xl border border-dashed border-border px-6 py-10 text-center"
       data-testid="home-empty"
     >
-      <CircleCheckGlyph className="mx-auto size-6 text-muted-foreground" />
+      <CircleCheckGlyph className="mx-auto size-6 text-success" />
       <p className="mt-3 text-[15px] font-medium text-foreground">You are all caught up</p>
       <p className="mx-auto mt-1 max-w-sm text-sm leading-relaxed text-muted-foreground">
         New asks from your threads show here as cards.
@@ -708,7 +734,7 @@ function HomePage(_props: PluginNavPanelProps) {
     inboxAvailable: overview ? overview.inboxAvailable : true,
     open,
     snoozedCount: overview?.snoozedCount ?? 0,
-    moving: moving.map((thread) => ({ title: thread.displayTitle })),
+    runningCount: moving.length,
   });
 
   return (
