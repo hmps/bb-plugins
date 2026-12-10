@@ -73,6 +73,13 @@ const CHECKLIST_LIMIT = 7;
 /** Moving threads shown before "+N more". */
 const MOVING_LIMIT = 6;
 const HIGHLIGHT_MS = 1_800;
+/**
+ * One page column. From @5xl up it is its own scroll area, with the composer
+ * clearance at the bottom. The small side padding (cancelled by the negative
+ * margin) keeps focus rings and hover borders inside the scroll clip.
+ */
+const COLUMN =
+  "min-w-0 @5xl:-mx-3 @5xl:h-full @5xl:min-h-0 @5xl:overflow-y-auto @5xl:overscroll-contain @5xl:px-3 @5xl:pb-64 @5xl:pt-24 [scrollbar-width:thin]";
 
 // ---------------------------------------------------------------------------
 // Small parts
@@ -483,7 +490,7 @@ function ItemCard({
         busy && "opacity-70",
       )}
     >
-      <header className="flex items-center gap-3 border-b border-border bg-muted/40 py-2.5 pl-5 pr-2.5">
+      <header className="flex items-center gap-3 border-b border-border bg-muted/40 py-3 pl-6 pr-3">
         <span className="shrink-0 text-muted-foreground" title={KIND_LABELS[kind]}>
           <KindGlyph kind={kind} className="size-4" />
         </span>
@@ -523,7 +530,7 @@ function ItemCard({
           </IconButton>
         </div>
       </header>
-      <div className="space-y-3 px-5 py-4">
+      <div className="space-y-3.5 px-6 py-5">
         {crumbs.length > 0 && (
           <p className="flex min-w-0 items-center gap-1.5 text-sm text-foreground/90">
             {crumbs.map((crumb, index) => (
@@ -594,7 +601,7 @@ function EmptyCards({ inboxAvailable, notice }: { inboxAvailable: boolean; notic
 
 function CardSkeletons() {
   return (
-    <div className="space-y-5" aria-label="Loading">
+    <div className="space-y-6" aria-label="Loading">
       {[0, 1, 2].map((index) => (
         <div key={index} className="h-40 animate-pulse rounded-xl bg-muted/60" />
       ))}
@@ -625,7 +632,7 @@ function ComposerDock() {
   );
 
   return (
-    <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-linear-to-t from-background from-60% to-transparent px-4 pb-4 pt-12 @3xl:px-8">
+    <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-linear-to-t from-background from-60% to-transparent px-6 pb-6 pt-16 @3xl:px-12">
       <div className="pointer-events-auto mx-auto w-full max-w-3xl" data-testid="home-composer">
         <NewThreadComposer
           placeholder="Start a new chat…"
@@ -706,9 +713,10 @@ function HomePage(_props: PluginNavPanelProps) {
 
   return (
     <div className="@container relative h-full" data-testid="home-page">
-      <div className="h-full overflow-y-auto">
-        <div className="mx-auto grid w-full max-w-6xl grid-cols-1 gap-12 px-6 pb-64 pt-10 @3xl:px-10 @3xl:pt-16 @5xl:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] @5xl:gap-16 @5xl:pt-24">
-          <div className="min-w-0 space-y-9">
+      {/* Narrow: one page scroll. Wide (@5xl): each column scrolls on its own. */}
+      <div className="h-full overflow-y-auto [scrollbar-width:thin] @5xl:overflow-hidden">
+        <div className="mx-auto grid w-full max-w-[90rem] grid-cols-1 gap-14 px-8 pb-64 pt-12 @3xl:px-12 @3xl:pt-16 @5xl:h-full @5xl:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] @5xl:grid-rows-[minmax(0,1fr)] @5xl:gap-16 @5xl:px-16 @5xl:py-0 @6xl:gap-24 @7xl:gap-28 @7xl:px-24">
+          <div className={cn(COLUMN, "space-y-11")} data-testid="home-left-column">
             <Greeting now={now} name={name} />
             {overview ? (
               <SummaryBlock {...summary} />
@@ -735,7 +743,11 @@ function HomePage(_props: PluginNavPanelProps) {
               status={threadStatus}
             />
           </div>
-          <div className="min-w-0 space-y-5" aria-label="Open items">
+          <div
+            className={cn(COLUMN, "space-y-6")}
+            aria-label="Open items"
+            data-testid="home-right-column"
+          >
             {!overview ? (
               <CardSkeletons />
             ) : open.length === 0 ? (
