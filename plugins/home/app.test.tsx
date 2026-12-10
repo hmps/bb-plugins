@@ -138,6 +138,7 @@ function rpcFor(initial: Overview = overview()) {
       return { ok: true };
     },
     home_dismiss: close,
+    home_reject: close,
     home_mark_read: () => ({ ok: true }),
   };
 }
@@ -180,6 +181,13 @@ function callsTo(slot: ReturnType<typeof renderSlot>, method: string) {
 }
 
 const card = (question: string) => screen.getByRole("article", { name: question });
+const activeCard = () =>
+  screen.queryAllByTestId("home-card").find((it) => it.dataset.highlighted === "true")?.getAttribute("aria-label") ?? null;
+const press = (key: string, target: Element = document.body, init: KeyboardEventInit = {}) =>
+  fireEvent.keyDown(target, { key, ...init });
+/** The side panel accepts every tab, as a real host with a panel does. */
+const PANEL_OPEN = { experimental_panel: { openTab: () => true } };
+const CHAT_TAB = { id: "chat", context: { kind: "nav-panel", panelId: "home" }, availability: "action" };
 
 describe("registration", () => {
   it("adds one Home destination with a badge and no sidebar", () => {
@@ -187,6 +195,31 @@ describe("registration", () => {
     expect(panel).toMatchObject({ id: "home", title: "Home", icon: "Home", path: "home" });
     expect(panel.experimental_useBadge).toBeTypeOf("function");
     expect(panel.experimental_sidebar).toBeUndefined();
+  });
+
+  it("adds a Chat action tab to Home's side panel, always visible", () => {
+    expect(app.tabs).toHaveLength(1);
+    expect(app.tabs[0]).toMatchObject({
+      ...CHAT_TAB,
+      title: "Chat",
+      icon: "MessageSquare",
+      layout: "flush",
+    });
+    expect(app.tabs[0]!.useVisible).toBeUndefined();
+  });
+
+  it("shows the thread's chat in the tab, and a hint with no thread", () => {
+    const tab = { component: app.tabs[0]!.component as never };
+    renderSlot(tab, { subPath: "", params: { threadId: "thr_b" } } as never);
+    const chat = screen.getByTestId("bb-thread-chat");
+    expect(chat.dataset.threadId).toBe("thr_b");
+    expect(chat.dataset.variant).toBe("compact");
+    expect(chat.dataset.layout).toBe("contained");
+    cleanup();
+
+    renderSlot(tab, { subPath: "", params: null } as never);
+    expect(screen.queryByTestId("bb-thread-chat")).toBeNull();
+    expect(screen.getByTestId("home-chat-tab-empty").textContent).toContain("Side chat");
   });
 });
 
@@ -366,6 +399,249 @@ describe("card actions", () => {
     fireEvent.click(within(card("Pick a database")).getByRole("button", { name: "Dismiss" }));
     await waitFor(() => expect(slot.inspection.experimental_errorToasts).toHaveLength(1));
     expect(card("Pick a database")).toBeTruthy();
+  });
+});
+
+describe("keyboard", () => {
+  it("moves the active card with j/k and the arrow keys, and marks it read", async () => {
+    const slot = renderHome();
+    await screen.findAllByTestId("home-card");
+    expect(activeCard()).toBeNull();
+
+    press("j");
+    expect(activeCard()).toBe("Ship it now?");
+    await waitFor(() => expect(callsTo(slot, "home_mark_read")).toEqual([{ id: "inb_decide" }]));
+    expect(
+      screen.getAllByTestId("home-checklist-item")[0]!.getAttribute("aria-current"),
+    ).toBe("true");
+
+    press("j");
+    expect(activeCard()).toBe("Pick a database");
+    press("ArrowDown");
+    press("ArrowDown");
+    press("ArrowDown");
+    expect(activeCard()).toBe("Rotate the API key");
+    press("k");
+    expect(activeCard()).toBe("Deploy to staging?");
+    press("ArrowUp");
+    expect(activeCard()).toBe("Pick a database");
+  });
+
+  it("dismisses the active card with e and moves to the next, or the one above at the end", async () => {
+    const slot = renderHome();
+    await screen.findAllByTestId("home-card");
+    press("j");
+    press("j");
+    press("e");
+    await waitFor(() => expect(callsTo(slot, "home_dismiss")).toEqual([{ id: "inb_card" }]));
+    await waitFor(() => expect(screen.queryByRole("article", { name: "Pick a database" })).toBeNull());
+    expect(activeCard()).toBe("Deploy to staging?");
+
+    press("j");
+    expect(activeCard()).toBe("Rotate the API key");
+    press("e");
+    await waitFor(() => expect(screen.queryByRole("article", { name: "Rotate the API key" })).toBeNull());
+    expect(activeCard()).toBe("Deploy to staging?");
+  });
+
+  it("opens the reply box with r; Escape closes it, then clears the active card", async () => {
+    renderHome();
+    await screen.findAllByTestId("home-card");
+    press("j");
+    press("r");
+    const box = within(card("Ship it now?")).getByTestId("home-reply-box");
+    const input = within(box).getByRole("textbox", { name: "Reply" });
+    expect(document.activeElement).toBe(input);
+
+    press("Escape", input);
+    expect(screen.queryByTestId("home-reply-box")).toBeNull();
+    expect(activeCard()).toBe("Ship it now?");
+    press("Escape");
+    expect(activeCard()).toBeNull();
+  });
+
+  it("opens the full thread with o and the side chat with p", async () => {
+    const slot = renderHome(PANEL_OPEN);
+    await screen.findAllByTestId("home-card");
+    press("j");
+    press("o");
+    expect(slot.inspection.navigateCalls.at(-1)).toEqual({
+      method: "toThread",
+      threadId: "thr_a",
+      options: { messageSeq: 42 },
+    });
+    press("j");
+    press("p");
+    expect(slot.inspection.experimental_panelCalls).toEqual([
+      {
+        method: "openTab",
+        options: { tab: CHAT_TAB, params: { threadId: "thr_b" }, title: "Storage spike" },
+      },
+    ]);
+  });
+
+  it("ignores keys typed in a text field, with a modifier, in an open menu, or in another page", async () => {
+    const slot = renderHome();
+    await screen.findAllByTestId("home-card");
+
+    press("j", screen.getByTestId("bb-new-thread-composer-input"));
+    press("j", document.body, { metaKey: true });
+    press("j", document.body, { ctrlKey: true });
+    expect(activeCard()).toBeNull();
+
+    const inbox = document.createElement("div");
+    inbox.setAttribute("data-inbox-pane", "");
+    const inboxButton = document.createElement("button");
+    inbox.append(inboxButton);
+    document.body.append(inbox);
+    press("j", inboxButton);
+    inbox.remove();
+    expect(activeCard()).toBeNull();
+
+    press("j");
+    fireEvent.click(within(card("Ship it now?")).getByRole("button", { name: "Snooze" }));
+    expect(screen.getByRole("menu")).toBeTruthy();
+    press("e");
+    press("j");
+    expect(activeCard()).toBe("Ship it now?");
+    expect(callsTo(slot, "home_dismiss")).toEqual([]);
+  });
+});
+
+describe("reply", () => {
+  it("sends a tool item's reply as text with Cmd/Ctrl+Enter", async () => {
+    const slot = renderHome();
+    await screen.findAllByTestId("home-card");
+    const decide = card("Deploy to staging?");
+    fireEvent.click(within(decide).getByRole("button", { name: /Reply/ }));
+    const input = within(decide).getByRole("textbox", { name: "Reply" });
+    fireEvent.change(input, { target: { value: "  Yes, after lunch  " } });
+    press("Enter", input, { ctrlKey: true });
+    await waitFor(() =>
+      expect(callsTo(slot, "home_answer")).toEqual([{ id: "inb_approve", text: "Yes, after lunch" }]),
+    );
+    await waitFor(() => expect(screen.queryByRole("article", { name: "Deploy to staging?" })).toBeNull());
+  });
+
+  it("sends a one-decision card's reply as that decision's text answer", async () => {
+    const slot = renderHome();
+    await screen.findAllByTestId("home-card");
+    const db = card("Pick a database");
+    fireEvent.click(within(db).getByRole("button", { name: /Reply/ }));
+    fireEvent.change(within(db).getByRole("textbox", { name: "Reply" }), {
+      target: { value: "DuckDB" },
+    });
+    fireEvent.click(within(db).getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(callsTo(slot, "home_answer")).toEqual([{ id: "inb_card", answers: [{ text: "DuckDB" }] }]),
+    );
+  });
+
+  it("keeps the text and shows a toast when the send fails", async () => {
+    const slot = renderHome({
+      rpc: {
+        ...rpcFor(),
+        home_answer: () => {
+          throw new Error("The Inbox could not do that: gone");
+        },
+      },
+    });
+    await screen.findAllByTestId("home-card");
+    const todo = card("Rotate the API key");
+    fireEvent.click(within(todo).getByRole("button", { name: /Reply/ }));
+    const input = within(todo).getByRole("textbox", { name: "Reply" }) as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: "Done on my side" } });
+    fireEvent.click(within(todo).getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(slot.inspection.experimental_errorToasts).toHaveLength(1));
+    expect(input.value).toBe("Done on my side");
+    expect(within(card("Rotate the API key")).getByRole("button", { name: "Send" })).toHaveProperty(
+      "disabled",
+      false,
+    );
+  });
+
+  it("offers no reply on a card with several decisions", async () => {
+    const decision = ITEMS.card.card!.decisions[0]!;
+    const multi = item({
+      id: "inb_multi",
+      question: "Two choices",
+      source: "card",
+      card: { interactionId: "pint_2", headline: "Two choices", decisions: [decision, decision] },
+    });
+    renderHome({ rpc: rpcFor(overview({ open: [multi] })) });
+    await screen.findAllByTestId("home-card");
+    expect(within(card("Two choices")).queryByRole("button", { name: /Reply/ })).toBeNull();
+    press("j");
+    press("r");
+    expect(screen.queryByTestId("home-reply-box")).toBeNull();
+  });
+});
+
+describe("reject", () => {
+  it("rejects with a reason, confirms, and moves to the next card", async () => {
+    const slot = renderHome();
+    await screen.findAllByTestId("home-card");
+    press("j");
+    const decide = card("Ship it now?");
+    fireEvent.click(within(decide).getByRole("button", { name: "Reject (not an inbox item)" }));
+    const box = within(decide).getByTestId("home-reject-box");
+    expect(box.textContent).toContain("Why should this not be in the inbox?");
+    expect(box.textContent).toContain("The agent and detection learn from the reason.");
+    const input = within(box).getByRole("textbox", { name: "Reason to reject" });
+    expect(input.getAttribute("maxlength")).toBe("500");
+    expect(input.getAttribute("placeholder")).toBe("For example: a status report, not a question for me");
+    expect(document.activeElement).toBe(input);
+    expect(within(box).getByRole("button", { name: "Reject" })).toHaveProperty("disabled", true);
+
+    fireEvent.change(input, { target: { value: " Just a status report " } });
+    press("Enter", input, { metaKey: true });
+    await waitFor(() =>
+      expect(callsTo(slot, "home_reject")).toEqual([{ id: "inb_decide", reason: "Just a status report" }]),
+    );
+    await waitFor(() => expect(screen.queryByRole("article", { name: "Ship it now?" })).toBeNull());
+    expect(screen.getByTestId("home-flash").textContent).toBe("Rejected; the inbox learns from the reason");
+    expect(activeCard()).toBe("Pick a database");
+  });
+
+  it("explains that detection learns, for a detected item, and Reply closes the box", async () => {
+    renderHome({ rpc: rpcFor(overview({ open: [item({ source: "detected" })] })) });
+    await screen.findAllByTestId("home-card");
+    const detected = card("Ship it now?");
+    fireEvent.click(within(detected).getByRole("button", { name: "Reject (not an inbox item)" }));
+    expect(within(detected).getByTestId("home-reject-box").textContent).toContain(
+      "Detection learns from the reason.",
+    );
+    fireEvent.click(within(detected).getByRole("button", { name: /Reply/ }));
+    expect(screen.queryByTestId("home-reject-box")).toBeNull();
+    expect(screen.getByTestId("home-reply-box")).toBeTruthy();
+  });
+});
+
+describe("side chat", () => {
+  it("opens a card's thread in the side panel and marks it read", async () => {
+    const slot = renderHome(PANEL_OPEN);
+    await screen.findAllByTestId("home-card");
+    fireEvent.click(within(card("Ship it now?")).getByRole("button", { name: /Side chat/ }));
+    expect(slot.inspection.experimental_panelCalls).toEqual([
+      { method: "openTab", options: { tab: CHAT_TAB, params: { threadId: "thr_a" }, title: "Fix login" } },
+    ]);
+    await waitFor(() => expect(callsTo(slot, "home_mark_read")).toEqual([{ id: "inb_decide" }]));
+  });
+
+  it("opens a moving thread in the side panel", async () => {
+    const slot = renderHome(PANEL_OPEN);
+    fireEvent.click(await screen.findByTestId("home-moving-side-chat"));
+    expect(slot.inspection.experimental_panelCalls).toEqual([
+      { method: "openTab", options: { tab: CHAT_TAB, params: { threadId: "thr_run" }, title: "Refactor auth" } },
+    ]);
+    expect(slot.inspection.navigateCalls).toEqual([]);
+  });
+
+  it("shows a toast when the host has no side panel", async () => {
+    const slot = renderHome({ experimental_panel: { openTab: () => false } });
+    await screen.findAllByTestId("home-card");
+    fireEvent.click(within(card("Ship it now?")).getByRole("button", { name: /Side chat/ }));
+    expect(slot.inspection.experimental_errorToasts).toHaveLength(1);
   });
 });
 

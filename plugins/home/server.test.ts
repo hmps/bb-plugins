@@ -146,6 +146,7 @@ describe("actions", () => {
     ["home_snooze", { id: "inb_1", until: NOW + HOUR }, "items_snooze", { id: "inb_1", until: NOW + HOUR }],
     ["home_dismiss", { id: "inb_1" }, "items_dismiss", { id: "inb_1" }],
     ["home_mark_read", { id: "inb_1" }, "items_mark_read", { id: "inb_1" }],
+    ["home_reject", { id: "inb_1", reason: " Not a question " }, "items_reject", { id: "inb_1", reason: "Not a question" }],
   ])("%s proxies to the Inbox's %s", async (method, input, inboxMethod, inboxInput) => {
     const { harness, calls } = await start(() => item({ status: "closed" }));
     await expect(harness.behavior.callRpc(method, input)).resolves.toEqual({ ok: true });
@@ -181,6 +182,16 @@ describe("actions", () => {
     await expect(
       harness.behavior.callRpc("home_snooze", { id: "inb_1", until: NOW - HOUR }),
     ).rejects.toThrow(/future/);
+    expect(calls).toEqual([]);
+    await harness.lifecycle.dispose();
+  });
+
+  it.each([
+    ["an empty reason", "   "],
+    ["a reason over 500 characters", "x".repeat(501)],
+  ])("refuses a reject with %s, before it calls the Inbox", async (_label, reason) => {
+    const { harness, calls } = await start(() => ({}));
+    await expect(harness.behavior.callRpc("home_reject", { id: "inb_1", reason })).rejects.toThrow(/input validation/);
     expect(calls).toEqual([]);
     await harness.lifecycle.dispose();
   });

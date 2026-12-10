@@ -176,6 +176,10 @@ export default async function plugin(bb: BbPluginApi) {
     home_mark_read({ id }, { experimental_signal: signal }) {
       return act("items_mark_read", { id }, signal);
     },
+    // The contract trims the reason and holds it to 1..REJECT_REASON_MAX.
+    home_reject({ id, reason }, { experimental_signal: signal }) {
+      return act("items_reject", { id, reason }, signal);
+    },
   });
   bb.log.info("loaded");
 }

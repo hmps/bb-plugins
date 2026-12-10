@@ -327,3 +327,26 @@ export function isMoving(thread: MovingCandidate): boolean {
   const { workflows, backgroundAgents, backgroundCommands } = thread.activity;
   return workflows + backgroundAgents + backgroundCommands > 0;
 }
+
+/**
+ * How a free-text reply reaches the Inbox: as the one decision's answer on a
+ * card, as the answer text on any other item, or not at all (a card with
+ * several decisions, or one Home could not read).
+ */
+export function replyInput(item: HomeItem, text: string): AnswerInput | null {
+  if (item.source === "card") {
+    return item.card?.decisions.length === 1 ? { answers: [{ text }] } : null;
+  }
+  return { text };
+}
+
+export function canReply(item: HomeItem): boolean {
+  return replyInput(item, "reply") !== null;
+}
+
+/** The next item to make active when `id` leaves the list: below it, else above. */
+export function neighbourOf(ids: readonly string[], id: string): string | null {
+  const index = ids.indexOf(id);
+  if (index === -1) return null;
+  return ids[index + 1] ?? ids[index - 1] ?? null;
+}

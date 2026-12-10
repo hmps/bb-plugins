@@ -14,6 +14,8 @@ export const HOME_CHANGED = "home-changed";
 export const RECENT_CLOSED_WINDOW_MS = 24 * 60 * 60 * 1000;
 /** The most closed items the checklist shows. */
 export const RECENT_CLOSED_LIMIT = 3;
+/** The longest reject reason, as the Inbox's `items_reject` takes it. */
+export const REJECT_REASON_MAX = 500;
 
 // ---------------------------------------------------------------------------
 // Inbox items, as Home reads them
@@ -115,5 +117,13 @@ export const rpcContract = defineRpcContract({
   },
   home_dismiss: { input: idInput, output: actionOutput },
   home_mark_read: { input: idInput, output: actionOutput },
+  /**
+   * Close an item as "not an inbox item". The Inbox stores the reason so its
+   * detection (and, for an agent's ask, the agent) learns from it.
+   */
+  home_reject: {
+    input: idInput.extend({ reason: z.string().trim().min(1).max(REJECT_REASON_MAX) }),
+    output: actionOutput,
+  },
 });
 export type RpcContract = typeof rpcContract;

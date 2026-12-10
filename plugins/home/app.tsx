@@ -5,17 +5,25 @@
 //   - left: a greeting, a short summary, a checklist of open items (and the
 //     ones closed today, struck through), and the threads that are moving;
 //   - right: one actionable card per open Inbox item.
-// A new-thread composer floats at the bottom of the page.
+// A new-thread composer floats at the bottom of the page. A "Chat" tab in
+// bb's side panel shows a card's thread beside the page.
+//
+// Keyboard (as on the Inbox page): j/k or the arrow keys move the active
+// card, e dismisses it, r opens the reply box, p opens its chat in the side
+// panel, o opens the full thread, and Escape closes a box or clears the
+// active card.
 //
 // The page talks to server.ts only (which proxies the Inbox plugin), and
 // imports the contract's types only.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
 import {
+  ThreadChat,
   definePluginApp,
   experimental_NewThreadComposer as NewThreadComposer,
   experimental_ThreadStatusGlyph as ThreadStatusGlyph,
   experimental_showErrorToast,
+  experimental_useAppPanel,
   experimental_useSidebarThreads,
   useBbContext,
   useBbNavigate,
@@ -32,12 +40,15 @@ import {
   KIND_LABELS,
   actionsFor,
   breadcrumb,
+  canReply,
   dayLine,
   describe,
   elapsed,
   greetingFor,
   isMoving,
   kindOf,
+  neighbourOf,
+  replyInput,
   snoozeChoices,
   summarize,
   type AnswerInput,
@@ -55,12 +66,15 @@ import {
 import {
   ApproveGlyph,
   ArrowUpRightGlyph,
+  BanGlyph,
   BellGlyph,
   CheckGlyph,
   ChevronDownGlyph,
   ChevronRightGlyph,
   CircleCheckGlyph,
   HandGlyph,
+  PanelRightGlyph,
+  ReplyGlyph,
   SplitGlyph,
   UnpluggedGlyph,
   XGlyph,
@@ -73,7 +87,18 @@ const PANEL_PATH = "home";
 const CHECKLIST_LIMIT = 7;
 /** Moving threads shown before "+N more". */
 const MOVING_LIMIT = 6;
-const HIGHLIGHT_MS = 1_800;
+/** How long a confirmation line stays on the page. */
+const FLASH_MS = 4_000;
+/** The side-panel tab that shows a thread's chat. */
+const CHAT_TAB_ID = "chat";
+const CHAT_TAB = {
+  id: CHAT_TAB_ID,
+  context: { kind: "nav-panel", panelId: PANEL_ID },
+  availability: "action",
+} as const;
+/** The contract's limits (app.tsx imports the contract's types only). */
+const REPLY_MAX = 4_000;
+const REJECT_REASON_MAX = 500;
 /**
  * One page column. From @5xl up it is its own scroll area, with the composer
  * clearance at the bottom. The small side padding (cancelled by the negative
@@ -81,6 +106,44 @@ const HIGHLIGHT_MS = 1_800;
  */
 const COLUMN =
   "min-w-0 @5xl:-mx-3 @5xl:h-full @5xl:min-h-0 @5xl:overflow-y-auto @5xl:overscroll-contain @5xl:px-3 @5xl:pb-64 @5xl:pt-24 [scrollbar-width:thin]";
+
+// ---------------------------------------------------------------------------
+// Keyboard scope
+//
+// Shortcuts listen on the document, so a key pressed outside any page (on
+// the body, say) still works. When two Home pages share a split, the one the
+// user touched last takes the key. The handler calls preventDefault, so the
+// other page sees the key as handled and skips it.
+
+let activePane: HTMLElement | null = null;
+
+function markActivePane(event: { currentTarget: HTMLElement }) {
+  activePane = event.currentTarget;
+}
+
+function ownsKey(pane: HTMLElement, target: EventTarget | null): boolean {
+  if (target instanceof Node && pane.contains(target)) return true;
+  // A key inside another Home or Inbox page belongs to that page.
+  if (target instanceof Element && target.closest("[data-home-pane], [data-inbox-pane]")) {
+    return false;
+  }
+  return !activePane?.isConnected || activePane === pane;
+}
+
+/** Arrow keys and Escape act only from inside the page or from the body. */
+function isLocalKey(pane: HTMLElement, target: EventTarget | null): boolean {
+  return target === document.body || (target instanceof Node && pane.contains(target));
+}
+
+function isEditable(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  return (
+    target.isContentEditable ||
+    target.tagName === "INPUT" ||
+    target.tagName === "TEXTAREA" ||
+    target.tagName === "SELECT"
+  );
+}
 
 // ---------------------------------------------------------------------------
 // Small parts
@@ -153,12 +216,14 @@ function Pill({
   onClick,
   disabled,
   suggested,
+  pressed,
   title,
 }: {
   children: ReactNode;
   onClick: () => void;
   disabled?: boolean;
   suggested?: boolean;
+  pressed?: boolean;
   title?: string;
 }) {
   return (
@@ -167,15 +232,138 @@ function Pill({
       onClick={onClick}
       disabled={disabled}
       title={title}
+      aria-pressed={pressed}
       className={cn(
         PILL,
         suggested
           ? "border-timeline-accent/35 bg-timeline-accent/10 text-foreground hover:bg-timeline-accent/15"
-          : "border-border bg-transparent text-foreground hover:bg-state-hover",
+          : "border-border bg-transparent text-foreground hover:bg-state-hover aria-pressed:bg-state-active",
       )}
     >
-      <span className="truncate">{children}</span>
+      <span className="flex min-w-0 items-center gap-1.5 truncate">{children}</span>
     </button>
+  );
+}
+
+const BOX_BUTTON =
+  "inline-flex h-8 items-center rounded-md px-3 text-sm transition-colors duration-150 hover:duration-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50";
+
+/**
+ * A short text box inside a card: the free-text reply and the reject reason.
+ * Cmd/Ctrl+Enter sends, Escape cancels. The text stays when the send fails.
+ */
+function InlineBox({
+  testId,
+  label,
+  ariaLabel,
+  placeholder,
+  helper,
+  submitLabel,
+  maxLength,
+  busy,
+  focusRequest,
+  onCancel,
+  onSubmit,
+}: {
+  testId: string;
+  label: string;
+  ariaLabel: string;
+  placeholder: string;
+  helper: string;
+  submitLabel: string;
+  maxLength: number;
+  busy: boolean;
+  focusRequest: number;
+  onCancel: () => void;
+  onSubmit: (text: string) => void;
+}) {
+  const [text, setText] = useState("");
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const value = text.trim();
+  const canSend = !busy && value !== "";
+
+  // `r` on a card whose box is open already moves the focus back into it.
+  useEffect(() => {
+    inputRef.current?.focus();
+  }, [focusRequest]);
+
+  const send = () => {
+    if (canSend) onSubmit(value);
+  };
+  const onKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      onCancel();
+    } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+      event.preventDefault();
+      send();
+    }
+  };
+
+  return (
+    <div
+      data-testid={testId}
+      className="overflow-hidden rounded-xl border border-border transition-colors duration-150 focus-within:bg-surface-raised focus-within:ring-1 focus-within:ring-ring focus-within:ring-inset"
+    >
+      <p className="px-4 pt-3 pb-1.5 text-xs font-medium text-muted-foreground">{label}</p>
+      <textarea
+        ref={inputRef}
+        aria-label={ariaLabel}
+        value={text}
+        rows={2}
+        maxLength={maxLength}
+        autoFocus
+        placeholder={placeholder}
+        onChange={(event) => setText(event.target.value)}
+        onKeyDown={onKeyDown}
+        className="block field-sizing-content min-h-14 w-full resize-y bg-transparent px-4 py-1 text-sm leading-relaxed text-foreground placeholder:text-muted-foreground/80 focus-visible:outline-none"
+      />
+      <div className="flex items-center justify-end gap-3 px-4 pt-1 pb-3">
+        <span className="mr-auto text-[11px] text-muted-foreground">{helper}</span>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={onCancel}
+          className={cn(BOX_BUTTON, "text-foreground hover:bg-state-hover")}
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          disabled={!canSend}
+          onClick={send}
+          className={cn(
+            BOX_BUTTON,
+            canSend
+              ? "bg-primary text-primary-foreground hover:bg-primary/90"
+              : "border border-border text-foreground",
+          )}
+        >
+          {submitLabel}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** A short confirmation line at the top of the page, as the Inbox shows. */
+function Flash({ text, count }: { text: string | null; count: number }) {
+  return (
+    <div
+      role="status"
+      className="pointer-events-none absolute inset-x-0 top-4 z-20 flex justify-center px-4"
+    >
+      {text && (
+        <p
+          key={count}
+          data-testid="home-flash"
+          className="flex items-center gap-2 rounded-lg border border-border bg-surface-raised px-3 py-2 text-[13px] text-foreground shadow-lg"
+        >
+          <CheckGlyph className="size-3.5 shrink-0 text-success" strokeWidth={2.5} />
+          {text}
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -293,11 +481,13 @@ function MovingList({
   projectNames,
   now,
   status,
+  onSideChat,
 }: {
   threads: readonly PluginSidebarThread[];
   projectNames: ReadonlyMap<string, string>;
   now: number;
   status: "error" | "loading" | "ready";
+  onSideChat: (threadId: string, title: string) => void;
 }) {
   const navigate = useBbNavigate();
   const [showAll, setShowAll] = useState(false);
@@ -332,13 +522,13 @@ function MovingList({
             const project = projectNames.get(thread.projectId) ?? null;
             const since = thread.experimental_statusChangedAt || thread.updatedAt;
             return (
-              <li key={thread.id}>
+              <li key={thread.id} className="group relative">
                 <button
                   type="button"
                   onClick={() => navigate.toThread(thread.id)}
                   data-testid="home-moving-thread"
                   title={thread.indicatorLabel ?? "Running"}
-                  className="group flex w-full min-w-0 items-center gap-3 rounded-lg px-2 py-1.5 text-left transition-colors duration-150 hover:bg-state-hover hover:duration-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                  className="flex w-full min-w-0 items-center gap-3 rounded-lg px-2 py-1.5 text-left transition-colors duration-150 hover:bg-state-hover hover:duration-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                 >
                   <span className="grid size-5 shrink-0 place-items-center text-muted-foreground">
                     {thread.indicator !== "none" ? (
@@ -353,9 +543,20 @@ function MovingList({
                       <span className="ml-2 text-sm text-muted-foreground">{project}</span>
                     )}
                   </span>
-                  <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                  <span className="shrink-0 text-xs tabular-nums text-muted-foreground transition-opacity group-focus-within:opacity-0 group-hover:opacity-0">
                     {elapsed(since, now)}
                   </span>
+                </button>
+                {/* Over the elapsed time; shows on hover or keyboard focus. */}
+                <button
+                  type="button"
+                  title="Open in side panel"
+                  aria-label={`Open ${thread.displayTitle} in the side panel`}
+                  data-testid="home-moving-side-chat"
+                  onClick={() => onSideChat(thread.id, thread.displayTitle)}
+                  className="absolute top-1/2 right-1 grid size-7 -translate-y-1/2 place-items-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:bg-state-hover hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring group-hover:opacity-100"
+                >
+                  <PanelRightGlyph className="size-4" />
                 </button>
               </li>
             );
@@ -452,67 +653,92 @@ function SnoozeMenu({
   );
 }
 
+type BoxMode = "reply" | "reject";
+
+/** One write from a card. `closes` puts the item in the closed list. */
+interface Step {
+  closes: boolean;
+  call: () => Promise<unknown>;
+  failure: string;
+  /** A confirmation line to show on success. */
+  flash?: string;
+}
+
+interface CardControls {
+  run: (item: HomeItem, step: Step) => Promise<void>;
+  activate: (id: string) => void;
+  toggleBox: (id: string, mode: BoxMode) => void;
+  closeBox: () => void;
+  openThread: (item: HomeItem) => void;
+  openSideChat: (item: HomeItem) => void;
+}
+
 function ItemCard({
   item,
   rpc,
   now,
-  highlighted,
+  active,
+  busy,
+  box,
+  controls,
   registerRef,
 }: {
   item: HomeItem;
   rpc: HomeRpc;
   now: number;
-  highlighted: boolean;
+  active: boolean;
+  busy: boolean;
+  box: { mode: BoxMode; focus: number } | null;
+  controls: CardControls;
   registerRef: (id: string, element: HTMLElement | null) => void;
 }) {
-  const navigate = useBbNavigate();
-  const [busy, setBusy] = useState(false);
   const kind = kindOf(item);
   const crumbs = breadcrumb(item);
   const description = describe(item);
   const actions = actionsFor(item);
   const unread = item.readAt === null;
+  const replies = canReply(item);
+  const { run } = controls;
 
-  const run = async (closes: boolean, call: () => Promise<unknown>, failure: string) => {
-    setBusy(true);
-    try {
-      await call();
-      removeOpenItem(item.id, closes, Date.now());
-      requestRefresh(rpc);
-    } catch (error) {
-      experimental_showErrorToast({ error, fallbackMessage: failure });
-      setBusy(false);
-    }
-  };
-
-  const answer = (input: AnswerInput) =>
-    run(true, () => rpc.call("home_answer", { id: item.id, ...input }), "Could not send the answer");
+  const answer = (input: AnswerInput, failure = "Could not send the answer") =>
+    run(item, { closes: true, call: () => rpc.call("home_answer", { id: item.id, ...input }), failure });
 
   const act = (action: CardAction) =>
     action.type === "done"
-      ? run(true, () => rpc.call("home_done", { id: item.id }), "Could not mark it done")
+      ? run(item, {
+          closes: true,
+          call: () => rpc.call("home_done", { id: item.id }),
+          failure: "Could not mark it done",
+        })
       : answer(action.input);
 
-  const openChat = () => {
-    if (unread) {
-      markReadLocally(item.id, Date.now());
-      void rpc.call("home_mark_read", { id: item.id }).catch(() => undefined);
-    }
-    const seq = item.messageSeq;
-    navigate.toThread(item.threadId, seq != null && seq >= 0 ? { messageSeq: seq } : undefined);
+  const reply = (text: string) => {
+    const input = replyInput(item, text);
+    if (input) void answer(input, "Could not send the reply");
   };
+
+  const reject = (reason: string) =>
+    void run(item, {
+      closes: true,
+      call: () => rpc.call("home_reject", { id: item.id, reason }),
+      failure: "Could not reject it",
+      flash: "Rejected; the inbox learns from the reason",
+    });
 
   return (
     <article
       ref={(element) => registerRef(item.id, element)}
       data-testid="home-card"
       data-item-id={item.id}
-      data-highlighted={highlighted ? "true" : undefined}
+      data-highlighted={active ? "true" : undefined}
       aria-busy={busy}
+      aria-current={active ? "true" : undefined}
       aria-label={item.question}
+      onPointerDown={() => controls.activate(item.id)}
+      onFocus={() => controls.activate(item.id)}
       className={cn(
         "scroll-mt-6 overflow-hidden rounded-xl border bg-card text-card-foreground transition-[border-color,box-shadow] duration-200",
-        highlighted
+        active
           ? "border-timeline-accent/50 ring-2 ring-timeline-accent/30"
           : "border-border hover:border-foreground/20",
         busy && "opacity-70",
@@ -523,15 +749,17 @@ function ItemCard({
         <h3 className="min-w-0 flex-1 text-[15px] font-medium leading-snug text-foreground">
           {item.question}
         </h3>
-        {unread && (
-          <UnreadDot />
-        )}
+        {unread && <UnreadDot />}
         <div className="-my-1 flex shrink-0 items-center">
           <SnoozeMenu
             now={now}
             disabled={busy}
             onPick={(until) =>
-              void run(false, () => rpc.call("home_snooze", { id: item.id, until }), "Could not snooze it")
+              void run(item, {
+                closes: false,
+                call: () => rpc.call("home_snooze", { id: item.id, until }),
+                failure: "Could not snooze it",
+              })
             }
           />
           {kind === "do" && (
@@ -539,17 +767,33 @@ function ItemCard({
               label="Mark done"
               disabled={busy}
               onClick={() =>
-                void run(true, () => rpc.call("home_done", { id: item.id }), "Could not mark it done")
+                void run(item, {
+                  closes: true,
+                  call: () => rpc.call("home_done", { id: item.id }),
+                  failure: "Could not mark it done",
+                })
               }
             >
               <CheckGlyph className="size-4" />
             </IconButton>
           )}
           <IconButton
+            label="Reject (not an inbox item)"
+            pressed={box?.mode === "reject"}
+            disabled={busy}
+            onClick={() => controls.toggleBox(item.id, "reject")}
+          >
+            <BanGlyph className="size-4" />
+          </IconButton>
+          <IconButton
             label="Dismiss"
             disabled={busy}
             onClick={() =>
-              void run(true, () => rpc.call("home_dismiss", { id: item.id }), "Could not dismiss it")
+              void run(item, {
+                closes: true,
+                call: () => rpc.call("home_dismiss", { id: item.id }),
+                failure: "Could not dismiss it",
+              })
             }
           >
             <XGlyph className="size-4" />
@@ -586,11 +830,64 @@ function ItemCard({
               {action.label}
             </Pill>
           ))}
-          <Pill onClick={openChat} disabled={busy}>
+          {replies && (
+            <Pill
+              pressed={box?.mode === "reply"}
+              disabled={busy}
+              title="Answer in your own words (r)"
+              onClick={() => controls.toggleBox(item.id, "reply")}
+            >
+              <ReplyGlyph className="size-3.5 shrink-0 text-muted-foreground" />
+              Reply
+            </Pill>
+          )}
+          <Pill
+            disabled={busy}
+            title="Open the chat in the side panel (p)"
+            onClick={() => controls.openSideChat(item)}
+          >
+            <PanelRightGlyph className="size-3.5 shrink-0 text-muted-foreground" />
+            Side chat
+          </Pill>
+          <Pill disabled={busy} title="Open the thread (o)" onClick={() => controls.openThread(item)}>
             Open chat
             <ArrowUpRightGlyph className="ml-0.5 inline size-3.5 text-muted-foreground" />
           </Pill>
         </div>
+        {box?.mode === "reply" && replies && (
+          <InlineBox
+            testId="home-reply-box"
+            label="Reply to the agent"
+            ariaLabel="Reply"
+            placeholder="Write your answer…"
+            helper="The agent gets your text as the answer."
+            submitLabel="Send"
+            maxLength={REPLY_MAX}
+            busy={busy}
+            focusRequest={box.focus}
+            onCancel={controls.closeBox}
+            onSubmit={reply}
+          />
+        )}
+        {box?.mode === "reject" && (
+          <InlineBox
+            testId="home-reject-box"
+            label="Why should this not be in the inbox?"
+            ariaLabel="Reason to reject"
+            placeholder="For example: a status report, not a question for me"
+            helper={
+              item.source === "detected"
+                ? "Detection learns from the reason."
+                : "The agent and detection learn from the reason."
+            }
+            submitLabel="Reject"
+            maxLength={REJECT_REASON_MAX}
+            busy={busy}
+            focusRequest={box.focus}
+            onCancel={controls.closeBox}
+            onSubmit={reject}
+          />
+        )}
       </div>
     </article>
   );
@@ -698,14 +995,29 @@ function useMovingThreads() {
   return { status, moving, projectNames };
 }
 
+const NAV_KEYS = new Set(["j", "k", "ArrowDown", "ArrowUp"]);
+const ITEM_KEYS = new Set(["e", "r", "p", "o"]);
+
 function HomePage(_props: PluginNavPanelProps) {
   const { overview, error, rpc } = useHome();
   const now = useNow();
   const settings = useSettings();
+  const navigate = useBbNavigate();
+  const panel = experimental_useAppPanel();
   const name = typeof settings.values?.name === "string" ? settings.values.name : "";
   const { status: threadStatus, moving, projectNames } = useMovingThreads();
 
-  const [highlightId, setHighlightId] = useState<string | null>(null);
+  const open = overview?.open ?? [];
+  const openRef = useRef(open);
+  openRef.current = open;
+
+  /** The card that keys act on; it stays until it closes or Escape clears it. */
+  const [activeId, setActiveId] = useState<string | null>(null);
+  /** The one open text box on the page; `focus` counts focus requests. */
+  const [box, setBox] = useState<{ id: string; mode: BoxMode; focus: number } | null>(null);
+  const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [flash, setFlash] = useState<{ text: string; count: number } | null>(null);
+  const paneRef = useRef<HTMLDivElement>(null);
   const cardRefs = useRef(new Map<string, HTMLElement>());
   const registerRef = useCallback((id: string, element: HTMLElement | null) => {
     if (element) cardRefs.current.set(id, element);
@@ -713,23 +1025,149 @@ function HomePage(_props: PluginNavPanelProps) {
   }, []);
 
   useEffect(() => {
-    if (!highlightId) return;
-    const timer = setTimeout(() => setHighlightId(null), HIGHLIGHT_MS);
+    if (!flash) return;
+    const timer = setTimeout(() => setFlash(null), FLASH_MS);
     return () => clearTimeout(timer);
-  }, [highlightId]);
+  }, [flash]);
 
+  const markRead = (item: HomeItem) => {
+    if (item.readAt !== null) return;
+    markReadLocally(item.id, Date.now());
+    void rpc.call("home_mark_read", { id: item.id }).catch(() => undefined);
+  };
+
+  /** Make a card active: scroll to it, ring it, and mark it read. */
   const select = (item: HomeItem) => {
-    const card = cardRefs.current.get(item.id);
-    card?.scrollIntoView?.({ behavior: "smooth", block: "center" });
-    setHighlightId(item.id);
-    if (item.readAt === null) {
-      markReadLocally(item.id, Date.now());
-      void rpc.call("home_mark_read", { id: item.id }).catch(() => undefined);
+    cardRefs.current.get(item.id)?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+    setActiveId(item.id);
+    markRead(item);
+  };
+
+  const setBusy = (id: string, on: boolean) =>
+    setBusyIds((current) => {
+      const next = new Set(current);
+      if (on) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+
+  const run = async (item: HomeItem, step: Step) => {
+    setBusy(item.id, true);
+    try {
+      await step.call();
+    } catch (error) {
+      experimental_showErrorToast({ error, fallbackMessage: step.failure });
+      setBusy(item.id, false);
+      return;
+    }
+    // The item leaves the list: the next card (or the one above) takes over.
+    const ids = openRef.current.map((candidate) => candidate.id);
+    setActiveId((current) => (current === item.id ? neighbourOf(ids, item.id) : current));
+    setBox((current) => (current?.id === item.id ? null : current));
+    setBusy(item.id, false);
+    removeOpenItem(item.id, step.closes, Date.now());
+    requestRefresh(rpc);
+    if (step.flash) {
+      const text = step.flash;
+      setFlash((current) => ({ text, count: (current?.count ?? 0) + 1 }));
     }
   };
 
+  const openBox = (id: string, mode: BoxMode) =>
+    setBox((current) => ({ id, mode, focus: (current?.focus ?? 0) + 1 }));
+
+  const openThread = (item: HomeItem) => {
+    markRead(item);
+    const seq = item.messageSeq;
+    navigate.toThread(item.threadId, seq != null && seq >= 0 ? { messageSeq: seq } : undefined);
+  };
+
+  const openInPanel = (threadId: string, title: string) => {
+    const accepted = panel.openTab({ tab: CHAT_TAB, params: { threadId }, title });
+    if (!accepted) {
+      experimental_showErrorToast({
+        error: null,
+        fallbackMessage: "Could not open the chat in the side panel",
+      });
+    }
+  };
+
+  const controls: CardControls = {
+    run,
+    activate: setActiveId,
+    toggleBox: (id, mode) =>
+      box?.id === id && box.mode === mode ? setBox(null) : openBox(id, mode),
+    closeBox: () => setBox(null),
+    openThread,
+    openSideChat: (item) => {
+      markRead(item);
+      openInPanel(item.threadId, item.threadTitle ?? item.question);
+    },
+  };
+
+  // The document listener reads the latest render through this ref.
+  const onKeyRef = useRef<(event: KeyboardEvent) => void>(() => undefined);
+  onKeyRef.current = (event: KeyboardEvent) => {
+    if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.shiftKey || event.isComposing) return;
+    const key = event.key;
+    if (!NAV_KEYS.has(key) && !ITEM_KEYS.has(key) && key !== "Escape") return;
+    const pane = paneRef.current;
+    if (!pane || isEditable(event.target) || !ownsKey(pane, event.target)) return;
+    // An open menu (Snooze) owns the keys until it closes.
+    if (pane.querySelector('[role="menu"]')) return;
+    const local = isLocalKey(pane, event.target);
+    const items = openRef.current;
+    const active = items.find((item) => item.id === activeId) ?? null;
+
+    if (NAV_KEYS.has(key)) {
+      if (items.length === 0) return;
+      if (key.startsWith("Arrow") && !local) return;
+      // A second page in a split sees the event as handled and skips it.
+      event.preventDefault();
+      const index = active ? items.indexOf(active) : -1;
+      const down = key === "j" || key === "ArrowDown";
+      const next = items[down ? Math.min(items.length - 1, index + 1) : Math.max(0, index - 1)];
+      if (next) select(next);
+      return;
+    }
+    if (key === "Escape") {
+      if (!local) return;
+      if (box) {
+        event.preventDefault();
+        setBox(null);
+      } else if (activeId) {
+        event.preventDefault();
+        setActiveId(null);
+      }
+      return;
+    }
+    if (!active || event.repeat) return;
+    event.preventDefault();
+    if (busyIds.has(active.id)) return;
+    if (key === "e") {
+      void run(active, {
+        closes: true,
+        call: () => rpc.call("home_dismiss", { id: active.id }),
+        failure: "Could not dismiss it",
+      });
+    } else if (key === "r") {
+      if (!canReply(active)) return;
+      cardRefs.current.get(active.id)?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+      openBox(active.id, "reply");
+    } else if (key === "p") {
+      controls.openSideChat(active);
+    } else if (key === "o") {
+      openThread(active);
+    }
+  };
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => onKeyRef.current(event);
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
+
   const inboxAvailable = overview?.inboxAvailable ?? true;
-  const open = overview?.open ?? [];
   const summary = summarize({
     inboxAvailable: overview ? overview.inboxAvailable : true,
     open,
@@ -738,7 +1176,14 @@ function HomePage(_props: PluginNavPanelProps) {
   });
 
   return (
-    <div className="@container relative h-full" data-testid="home-page">
+    <div
+      ref={paneRef}
+      className="@container relative h-full"
+      data-testid="home-page"
+      data-home-pane=""
+      onPointerDownCapture={markActivePane}
+      onFocusCapture={markActivePane}
+    >
       {/* Narrow: one page scroll. Wide (@5xl): each column scrolls on its own. */}
       <div className="h-full overflow-y-auto [scrollbar-width:thin] @5xl:overflow-hidden">
         <div className="mx-auto grid w-full max-w-[90rem] grid-cols-1 gap-14 px-8 pb-64 pt-12 @3xl:px-12 @3xl:pt-16 @5xl:h-full @5xl:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] @5xl:grid-rows-[minmax(0,1fr)] @5xl:gap-16 @5xl:px-16 @5xl:py-0 @6xl:gap-24 @7xl:gap-28 @7xl:px-24">
@@ -758,7 +1203,7 @@ function HomePage(_props: PluginNavPanelProps) {
               <Checklist
                 open={open}
                 recentlyClosed={overview.recentlyClosed}
-                activeId={highlightId}
+                activeId={activeId}
                 onSelect={select}
               />
             )}
@@ -767,6 +1212,7 @@ function HomePage(_props: PluginNavPanelProps) {
               projectNames={projectNames}
               now={now}
               status={threadStatus}
+              onSideChat={openInPanel}
             />
           </div>
           <div
@@ -785,7 +1231,10 @@ function HomePage(_props: PluginNavPanelProps) {
                   item={item}
                   rpc={rpc}
                   now={now}
-                  highlighted={highlightId === item.id}
+                  active={activeId === item.id}
+                  busy={busyIds.has(item.id)}
+                  box={box?.id === item.id ? box : null}
+                  controls={controls}
                   registerRef={registerRef}
                 />
               ))
@@ -801,8 +1250,34 @@ function HomePage(_props: PluginNavPanelProps) {
         </div>
       </div>
       <ComposerDock />
+      <Flash text={flash?.text ?? null} count={flash?.count ?? 0} />
     </div>
   );
+}
+
+/** The thread id a "Chat" tab was opened with, or null. Params are untrusted. */
+function threadIdOf(params: unknown): string | null {
+  if (typeof params !== "object" || params === null || Array.isArray(params)) return null;
+  const threadId = (params as { threadId?: unknown }).threadId;
+  return typeof threadId === "string" && threadId.length > 0 && threadId.length <= 64
+    ? threadId
+    : null;
+}
+
+/** The side-panel "Chat" tab: one thread's live chat, opened from a card. */
+function ChatTab({ params }: { params: unknown }) {
+  const threadId = threadIdOf(params);
+  if (!threadId) {
+    return (
+      <div
+        className="grid h-full place-items-center p-6 text-center text-sm text-muted-foreground"
+        data-testid="home-chat-tab-empty"
+      >
+        Pick "Side chat" on a Home card, or press p, to show its chat here.
+      </div>
+    );
+  }
+  return <ThreadChat key={threadId} threadId={threadId} variant="compact" layout="contained" />;
 }
 
 /** The rail badge: open items; the warning tone while one is unread. */
@@ -825,5 +1300,17 @@ export default definePluginApp((app) => {
     path: PANEL_PATH,
     component: HomePage,
     experimental_useBadge: useHomeBadge,
+  });
+  // An action tab: it opens from a card with the thread in its params. No
+  // useVisible: a hidden tab makes openTab decline, so the panel's "+" menu
+  // lists "Chat" too and shows the empty state there.
+  app.slots.experimental_tab({
+    context: { kind: "nav-panel", panelId: PANEL_ID },
+    availability: "action",
+    id: CHAT_TAB_ID,
+    title: "Chat",
+    icon: "MessageSquare",
+    layout: "flush",
+    component: ChatTab,
   });
 });

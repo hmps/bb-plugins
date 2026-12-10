@@ -167,3 +167,33 @@ export function UnpluggedGlyph(props: GlyphProps) {
     </Glyph>
   );
 }
+
+/** Lucide `ban`: reject, "this is not an inbox item". */
+export function BanGlyph(props: GlyphProps) {
+  return (
+    <Glyph name="ban" {...props}>
+      <circle cx="12" cy="12" r="10" />
+      <path d="m4.9 4.9 14.2 14.2" />
+    </Glyph>
+  );
+}
+
+/** Lucide `panel-right`: open in the side panel. */
+export function PanelRightGlyph(props: GlyphProps) {
+  return (
+    <Glyph name="panel-right" {...props}>
+      <rect width="18" height="18" x="3" y="3" rx="2" />
+      <path d="M15 3v18" />
+    </Glyph>
+  );
+}
+
+/** Lucide `reply`: answer in your own words. */
+export function ReplyGlyph(props: GlyphProps) {
+  return (
+    <Glyph name="reply" {...props}>
+      <path d="m9 17-5-5 5-5" />
+      <path d="M20 18v-2a4 4 0 0 0-4-4H4" />
+    </Glyph>
+  );
+}
