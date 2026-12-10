@@ -216,14 +216,12 @@ function Pill({
   onClick,
   disabled,
   suggested,
-  pressed,
   title,
 }: {
   children: ReactNode;
   onClick: () => void;
   disabled?: boolean;
   suggested?: boolean;
-  pressed?: boolean;
   title?: string;
 }) {
   return (
@@ -232,15 +230,48 @@ function Pill({
       onClick={onClick}
       disabled={disabled}
       title={title}
-      aria-pressed={pressed}
       className={cn(
         PILL,
         suggested
           ? "border-timeline-accent/35 bg-timeline-accent/10 text-foreground hover:bg-timeline-accent/15"
-          : "border-border bg-transparent text-foreground hover:bg-state-hover aria-pressed:bg-state-active",
+          : "border-border bg-transparent text-foreground hover:bg-state-hover",
       )}
     >
-      <span className="flex min-w-0 items-center gap-1.5 truncate">{children}</span>
+      <span className="truncate">{children}</span>
+    </button>
+  );
+}
+
+/**
+ * A small icon-only tool in a card footer. A disabled tool keeps its pointer
+ * events, so its tooltip still says why.
+ */
+function ToolButton({
+  label,
+  title,
+  onClick,
+  disabled,
+  pressed,
+  children,
+}: {
+  label: string;
+  title: string;
+  onClick: () => void;
+  disabled?: boolean;
+  pressed?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={title}
+      aria-pressed={pressed}
+      disabled={disabled}
+      onClick={onClick}
+      className="grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors duration-150 enabled:hover:bg-state-hover enabled:hover:text-foreground enabled:hover:duration-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-default disabled:opacity-40 aria-pressed:bg-timeline-accent/10 aria-pressed:text-timeline-accent"
+    >
+      {children}
     </button>
   );
 }
@@ -818,41 +849,48 @@ function ItemCard({
             {description}
           </p>
         )}
-        <div className="flex flex-wrap gap-2 pt-1">
-          {actions.map((action, index) => (
-            <Pill
-              key={`${action.type}-${index}`}
-              suggested={action.suggested}
-              disabled={busy}
-              title={action.suggested ? "Suggested" : undefined}
-              onClick={() => void act(action)}
-            >
-              {action.label}
-            </Pill>
-          ))}
-          {replies && (
-            <Pill
+        {/* Answers on the left get the room; the chat tools sit small on the right. */}
+        <div className="flex items-end justify-between gap-4 pt-1.5">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+            {actions.map((action, index) => (
+              <Pill
+                key={`${action.type}-${index}`}
+                suggested={action.suggested}
+                disabled={busy}
+                title={action.suggested ? "Suggested" : undefined}
+                onClick={() => void act(action)}
+              >
+                {action.label}
+              </Pill>
+            ))}
+          </div>
+          <div className="flex shrink-0 items-center gap-0.5 self-end" data-testid="home-card-tools">
+            <ToolButton
+              label="Reply"
+              title={replies ? "Reply (r)" : "Reply in side chat for multi-question cards"}
               pressed={box?.mode === "reply"}
-              disabled={busy}
-              title="Answer in your own words (r)"
+              disabled={busy || !replies}
               onClick={() => controls.toggleBox(item.id, "reply")}
             >
-              <ReplyGlyph className="size-3.5 shrink-0 text-muted-foreground" />
-              Reply
-            </Pill>
-          )}
-          <Pill
-            disabled={busy}
-            title="Open the chat in the side panel (p)"
-            onClick={() => controls.openSideChat(item)}
-          >
-            <PanelRightGlyph className="size-3.5 shrink-0 text-muted-foreground" />
-            Side chat
-          </Pill>
-          <Pill disabled={busy} title="Open the thread (o)" onClick={() => controls.openThread(item)}>
-            Open chat
-            <ArrowUpRightGlyph className="ml-0.5 inline size-3.5 text-muted-foreground" />
-          </Pill>
+              <ReplyGlyph className="size-3.5" />
+            </ToolButton>
+            <ToolButton
+              label="Side chat"
+              title="Side chat (p)"
+              disabled={busy}
+              onClick={() => controls.openSideChat(item)}
+            >
+              <PanelRightGlyph className="size-3.5" />
+            </ToolButton>
+            <ToolButton
+              label="Open chat"
+              title="Open chat (o)"
+              disabled={busy}
+              onClick={() => controls.openThread(item)}
+            >
+              <ArrowUpRightGlyph className="size-3.5" />
+            </ToolButton>
+          </div>
         </div>
         {box?.mode === "reply" && replies && (
           <InlineBox

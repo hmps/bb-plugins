@@ -402,6 +402,34 @@ describe("card actions", () => {
   });
 });
 
+describe("card footer", () => {
+  it("puts the answers on the left and the same three icon tools on the right of every card", async () => {
+    renderHome();
+    const cards = await screen.findAllByTestId("home-card");
+    for (const article of cards) {
+      const tools = within(article).getByTestId("home-card-tools");
+      const buttons = within(tools).getAllByRole("button");
+      expect(buttons.map((it) => it.getAttribute("aria-label"))).toEqual(["Reply", "Side chat", "Open chat"]);
+      expect(buttons.map((it) => it.getAttribute("title"))).toEqual(["Reply (r)", "Side chat (p)", "Open chat (o)"]);
+      // Icon only: no visible text.
+      expect(tools.textContent).toBe("");
+    }
+    const options = within(card("Ship it now?")).getByRole("button", { name: "Yes, ship" }).parentElement!;
+    expect(options.contains(within(card("Ship it now?")).getByTestId("home-card-tools"))).toBe(false);
+  });
+
+  it("tints Reply while the reply box is open", async () => {
+    renderHome();
+    await screen.findAllByTestId("home-card");
+    const reply = within(card("Ship it now?")).getByRole("button", { name: "Reply" });
+    expect(reply.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(reply);
+    expect(reply.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(reply);
+    expect(screen.queryByTestId("home-reply-box")).toBeNull();
+  });
+});
+
 describe("keyboard", () => {
   it("moves the active card with j/k and the arrow keys, and marks it read", async () => {
     const slot = renderHome();
@@ -513,7 +541,7 @@ describe("reply", () => {
     const slot = renderHome();
     await screen.findAllByTestId("home-card");
     const decide = card("Deploy to staging?");
-    fireEvent.click(within(decide).getByRole("button", { name: /Reply/ }));
+    fireEvent.click(within(decide).getByRole("button", { name: "Reply" }));
     const input = within(decide).getByRole("textbox", { name: "Reply" });
     fireEvent.change(input, { target: { value: "  Yes, after lunch  " } });
     press("Enter", input, { ctrlKey: true });
@@ -527,7 +555,7 @@ describe("reply", () => {
     const slot = renderHome();
     await screen.findAllByTestId("home-card");
     const db = card("Pick a database");
-    fireEvent.click(within(db).getByRole("button", { name: /Reply/ }));
+    fireEvent.click(within(db).getByRole("button", { name: "Reply" }));
     fireEvent.change(within(db).getByRole("textbox", { name: "Reply" }), {
       target: { value: "DuckDB" },
     });
@@ -548,7 +576,7 @@ describe("reply", () => {
     });
     await screen.findAllByTestId("home-card");
     const todo = card("Rotate the API key");
-    fireEvent.click(within(todo).getByRole("button", { name: /Reply/ }));
+    fireEvent.click(within(todo).getByRole("button", { name: "Reply" }));
     const input = within(todo).getByRole("textbox", { name: "Reply" }) as HTMLTextAreaElement;
     fireEvent.change(input, { target: { value: "Done on my side" } });
     fireEvent.click(within(todo).getByRole("button", { name: "Send" }));
@@ -570,7 +598,10 @@ describe("reply", () => {
     });
     renderHome({ rpc: rpcFor(overview({ open: [multi] })) });
     await screen.findAllByTestId("home-card");
-    expect(within(card("Two choices")).queryByRole("button", { name: /Reply/ })).toBeNull();
+    // The slot stays, so the three tools never move; it says where to reply.
+    const reply = within(card("Two choices")).getByRole("button", { name: "Reply" });
+    expect(reply).toHaveProperty("disabled", true);
+    expect(reply.getAttribute("title")).toBe("Reply in side chat for multi-question cards");
     press("j");
     press("r");
     expect(screen.queryByTestId("home-reply-box")).toBeNull();
@@ -611,7 +642,7 @@ describe("reject", () => {
     expect(within(detected).getByTestId("home-reject-box").textContent).toContain(
       "Detection learns from the reason.",
     );
-    fireEvent.click(within(detected).getByRole("button", { name: /Reply/ }));
+    fireEvent.click(within(detected).getByRole("button", { name: "Reply" }));
     expect(screen.queryByTestId("home-reject-box")).toBeNull();
     expect(screen.getByTestId("home-reply-box")).toBeTruthy();
   });
@@ -621,7 +652,7 @@ describe("side chat", () => {
   it("opens a card's thread in the side panel and marks it read", async () => {
     const slot = renderHome(PANEL_OPEN);
     await screen.findAllByTestId("home-card");
-    fireEvent.click(within(card("Ship it now?")).getByRole("button", { name: /Side chat/ }));
+    fireEvent.click(within(card("Ship it now?")).getByRole("button", { name: "Side chat" }));
     expect(slot.inspection.experimental_panelCalls).toEqual([
       { method: "openTab", options: { tab: CHAT_TAB, params: { threadId: "thr_a" }, title: "Fix login" } },
     ]);
@@ -640,7 +671,7 @@ describe("side chat", () => {
   it("shows a toast when the host has no side panel", async () => {
     const slot = renderHome({ experimental_panel: { openTab: () => false } });
     await screen.findAllByTestId("home-card");
-    fireEvent.click(within(card("Ship it now?")).getByRole("button", { name: /Side chat/ }));
+    fireEvent.click(within(card("Ship it now?")).getByRole("button", { name: "Side chat" }));
     expect(slot.inspection.experimental_errorToasts).toHaveLength(1);
   });
 });
