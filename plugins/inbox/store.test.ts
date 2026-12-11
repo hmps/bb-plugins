@@ -121,6 +121,12 @@ describe("store lifecycle", () => {
     expect(
       store.threadItems("thr_a", { includeClosed: true, closedLimit: 1 }).map((item) => item.id),
     ).toEqual([snoozed.id, open.id, closedNew.id]);
+    const page1 = store.listThreadPage("thr_a", { includeClosed: true, closedLimit: 1 });
+    expect(page1.items.map((item) => item.id)).toEqual([snoozed.id, open.id, closedNew.id]);
+    expect(page1.hasMoreClosed).toBe(true);
+    expect(store.listThreadPage("thr_a", { includeClosed: true, closedLimit: 2 }).hasMoreClosed).toBe(
+      false,
+    );
     expect(store.threadItems("thr_b").map((item) => item.id)).toEqual([otherOpen.id]);
   });
 

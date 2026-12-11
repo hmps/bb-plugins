@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { Item } from "./contract";
@@ -647,10 +647,10 @@ describe("thread page", () => {
     await screen.findByRole("heading", { name: "Ship it now?" });
     // The page loads its thread with closed items; the title reads the shared store.
     expect(callsTo(slot, "items_list")).toEqual(
-      expect.arrayContaining([{ threadId: "thr_a", includeClosed: true }, {}]),
+      expect.arrayContaining([{ threadId: "thr_a", includeClosed: true, closedLimit: 200 }, {}]),
     );
 
-    const open = within(screen.getByRole("region", { name: "Waiting" })).getAllByRole("article");
+    const open = screen.getAllByRole("article");
     // Unread first, then the newest ask.
     expect(open.map((node) => node.dataset.itemId)).toEqual(["inb_open", "inb_todo"]);
     expect(within(open[0]!).getByRole("img", { name: "Unread" })).toBeTruthy();
@@ -718,10 +718,149 @@ describe("thread page", () => {
 
     // Nothing is left open: the snoozed one shows (no longer folded), and the
     // four closed items wait in the folded Resolved group.
-    await waitFor(() => expect(screen.queryByRole("region", { name: "Waiting" })).toBeNull());
+    await waitFor(() => expect(screen.getAllByRole("article").map((node) => node.dataset.itemId)).toEqual(["inb_snooze"]));
     expect(within(card("Snooze me")).getByRole("button", { name: "Unsnooze" })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Resolved \(4\)/ }).getAttribute("aria-expanded")).toBe("false");
     expect(slot.inspection.navigateCalls).toEqual([]);
+  });
+
+  it("shows a Reject notification failure even after realtime closes and unmounts the card", async () => {
+    let items: Item[] = [waiting];
+    let rejectCall!: (error: Error) => void;
+    const slot = renderSlot(threadPanel, { subPath: "thr_a" }, {
+      rpc: {
+        items_list: () => ({ items, detection: DETECTION, hasMoreClosed: false }),
+        items_reject: () =>
+          new Promise((_, reject) => {
+            rejectCall = reject;
+          }),
+      },
+    });
+    await screen.findByRole("heading", { name: "Ship it now?" });
+
+    const target = card("Ship it now?");
+    fireEvent.click(within(target).getByRole("button", { name: "Reject" }));
+    fireEvent.change(within(target).getByRole("textbox", { name: "Reason to reject" }), {
+      target: { value: "Not an ask" },
+    });
+    fireEvent.click(within(target).getAllByRole("button", { name: "Reject" }).at(-1)!);
+
+    // Server closes the item and emits items-changed before rejecting with the notification warning.
+    items = [{ ...waiting, status: "closed", closeReason: "rejected", answer: "Not an ask", closedAt: NOW, updatedAt: NOW + 1 }];
+    slot.emitRealtime("items-changed", { openCount: 0, unreadCount: 0 });
+    await waitFor(() => expect(screen.queryByRole("article")).toBeNull());
+
+    rejectCall(new Error("Rejected inb_open, but the feedback thread was not told."));
+    expect((await screen.findByRole("alert")).textContent).toContain("feedback thread was not told");
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss error" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("drops a delayed Snooze response when a newer unsnooze has already loaded", async () => {
+    const snoozedVersion: Item = {
+      ...waiting,
+      status: "snoozed",
+      snoozedUntil: NOW + 3_600_000,
+      updatedAt: NOW + 10,
+    };
+    const unsnoozedVersion: Item = {
+      ...waiting,
+      status: "open",
+      snoozedUntil: null,
+      updatedAt: NOW + 20,
+    };
+    let currentItems: Item[] = [waiting];
+    let resolveSnooze!: (value: Item) => void;
+    const slot = renderSlot(threadPanel, { subPath: "thr_a" }, {
+      rpc: {
+        items_list: () => ({ items: currentItems, detection: DETECTION, hasMoreClosed: false }),
+        items_snooze: () =>
+          new Promise((resolve) => {
+            resolveSnooze = resolve;
+          }),
+      },
+    });
+    await screen.findByRole("heading", { name: "Ship it now?" });
+
+    fireEvent.click(within(card("Ship it now?")).getByRole("button", { name: "Snooze" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Tomorrow/ }));
+
+    // Another client unsnoozes the item and realtime reloads the newer open snapshot first.
+    currentItems = [unsnoozedVersion];
+    slot.emitRealtime("items-changed", { openCount: 1, unreadCount: 1 });
+    await waitFor(() => expect(callsTo(slot, "items_list").length).toBeGreaterThanOrEqual(2));
+
+    // Now the older Snooze response arrives; it must not move the open item back to Snoozed.
+    resolveSnooze(snoozedVersion);
+    await waitFor(() => expect(within(card("Ship it now?")).getByRole("button", { name: "Snooze" })).toBeTruthy());
+    expect(screen.queryByRole("button", { name: "Unsnooze" })).toBeNull();
+  });
+
+  it("preserves an unsent reply when a snoozed card wakes and moves to open", async () => {
+    vi.useFakeTimers();
+    try {
+      const start = 1_800_000_000_000;
+      vi.setSystemTime(start);
+      const waking = item({
+        id: "inb_wake",
+        question: "Wake soon?",
+        readAt: start,
+        status: "snoozed",
+        snoozedUntil: start + 30_000,
+      });
+      renderSlot(threadPanel, { subPath: "thr_a" }, { rpc: threadRpc([waking]) });
+      await vi.waitFor(() => expect(screen.getByRole("heading", { name: "Wake soon?" })).toBeTruthy());
+
+      const box = within(card("Wake soon?")).getByRole("textbox");
+      fireEvent.change(box, { target: { value: "Draft reply in progress" } });
+      expect(within(card("Wake soon?")).getByRole("button", { name: "Unsnooze" })).toBeTruthy();
+
+      // Advance past the snooze time and the 60s useNow tick.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(within(card("Wake soon?")).getByRole("button", { name: "Snooze" })).toBeTruthy();
+      expect((within(card("Wake soon?")).getByRole("textbox") as HTMLTextAreaElement).value).toBe(
+        "Draft reply in progress",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("loads older resolved items when hasMoreClosed is true", async () => {
+    const older = item({
+      id: "inb_older",
+      question: "Older closed ask",
+      status: "closed",
+      closeReason: "done",
+      closedAt: NOW - 10 * 60_000,
+    });
+    const slot = renderSlot(threadPanel, { subPath: "thr_a" }, {
+      rpc: {
+        items_list: (input: unknown) => {
+          const { closedLimit } = input as { closedLimit?: number };
+          const all = (closedLimit ?? 200) > 200;
+          return {
+            items: all ? [resolved, older] : [resolved],
+            hasMoreClosed: !all,
+            detection: DETECTION,
+          };
+        },
+      },
+    });
+    expect(await screen.findByRole("heading", { name: "Resolved (1+)" })).toBeTruthy();
+    const loadMore = screen.getByRole("button", { name: "Load older resolved items" });
+    fireEvent.click(loadMore);
+
+    expect(await screen.findByText("Older closed ask")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Resolved (2)" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Load older resolved items" })).toBeNull();
+    expect(callsTo(slot, "items_list")).toContainEqual({
+      threadId: "thr_a",
+      includeClosed: true,
+      closedLimit: 400,
+    });
   });
 
   it("keeps a failure on its own card", async () => {

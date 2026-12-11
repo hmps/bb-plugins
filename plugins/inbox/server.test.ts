@@ -1137,11 +1137,25 @@ describe("items_list thread filter", () => {
     const withClosedA = (await t.harness.behavior.callRpc("items_list", {
       threadId: "thr_a",
       includeClosed: true,
-    })) as { items: Item[] };
+    })) as { items: Item[]; hasMoreClosed?: boolean };
     expect(withClosedA.items.map((item) => [item.question, item.status])).toEqual([
       ["Open A?", "open"],
       ["Closed A?", "closed"],
     ]);
+    expect(withClosedA.hasMoreClosed).toBe(false);
+
+    // Add a second closed item on thr_a and check closedLimit + hasMoreClosed.
+    await t.harness.behavior.callAgentTool(TOOL_NAME, { kind: "do", question: "Closed A2?" }, { threadId: "thr_a" });
+    const secondClosed = (await t.list()).find((item) => item.question === "Closed A2?")!;
+    await t.harness.behavior.callRpc("items_done", { id: secondClosed.id });
+
+    const pagedA = (await t.harness.behavior.callRpc("items_list", {
+      threadId: "thr_a",
+      includeClosed: true,
+      closedLimit: 1,
+    })) as { items: Item[]; hasMoreClosed?: boolean };
+    expect(pagedA.items.filter((item) => item.status === "closed")).toHaveLength(1);
+    expect(pagedA.hasMoreClosed).toBe(true);
 
     const liveB = (await t.harness.behavior.callRpc("items_list", { threadId: "thr_b" })) as { items: Item[] };
     expect(liveB.items.map((item) => item.question)).toEqual(["Open B?"]);

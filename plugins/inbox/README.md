@@ -60,7 +60,8 @@ its right.
   folded while open items wait.
 - **Resolved (N)** lists the closed items: kind, question, close reason,
   the recorded answer, and age. It is folded while open or snoozed items
-  wait.
+  wait. When more than 200 closed items exist, **Load older resolved items**
+  loads the next 200 (up to 5,000).
 - A thread with no items shows "No inbox items from this thread." A thread
   with only closed items shows "All clear for this thread" above the
   Resolved list.

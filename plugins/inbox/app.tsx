@@ -514,9 +514,30 @@ type Failure = { text: string; place: "header" | "answer" };
 function useItemRun(
   onFlash: (text: string) => void,
   settle: (updated: Item) => void,
+  onDetachedError?: (text: string) => void,
 ) {
   const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState<Failure | null>(null);
+  const [failure, setFailureState] = useState<Failure | null>(null);
+  const mountedRef = useRef(true);
+  const failureRef = useRef<Failure | null>(null);
+  const onDetachedErrorRef = useRef(onDetachedError);
+  onDetachedErrorRef.current = onDetachedError;
+
+  const setFailure = useCallback((next: Failure | null) => {
+    failureRef.current = next;
+    setFailureState(next);
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (failureRef.current) {
+        onDetachedErrorRef.current?.(failureRef.current.text);
+      }
+    };
+  }, []);
+
   const run: Run = async (confirmation, action, place = "answer") => {
     setBusy(true);
     setFailure(null);
@@ -532,9 +553,14 @@ function useItemRun(
       settle(updated);
       onFlash(text);
     } catch (caught) {
-      setFailure({ text: errorText(caught), place });
+      const text = errorText(caught);
+      if (mountedRef.current) {
+        setFailure({ text, place });
+      } else {
+        onDetachedErrorRef.current?.(text);
+      }
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   };
   return { run, busy, failure, setFailure };
@@ -1792,14 +1818,16 @@ function ThreadItemCard({
   rpc,
   applyItem,
   onFlash,
+  onDetachedError,
 }: {
   item: Item;
   now: number;
   rpc: InboxRpc;
   applyItem: (updated: Item) => void;
   onFlash: (text: string) => void;
+  onDetachedError: (text: string) => void;
 }) {
-  const { run, busy, failure } = useItemRun(onFlash, applyItem);
+  const { run, busy, failure } = useItemRun(onFlash, applyItem, onDetachedError);
   const [rejecting, setRejecting] = useState(false);
   const snoozed = isSnoozed(item, now);
   const unread = isUnread(item);
@@ -2012,9 +2040,20 @@ function ThreadFollowUp({ threadId }: { threadId: string }) {
 }
 
 function ThreadInbox({ threadId }: { threadId: string }) {
-  const { items, loaded, error, rpc, applyItem } = useThreadInbox(threadId);
+  const {
+    items,
+    loaded,
+    error,
+    hasMoreClosed,
+    canLoadMoreClosed,
+    loadingMore,
+    loadMoreClosed,
+    rpc,
+    applyItem,
+  } = useThreadInbox(threadId);
   const now = useNow();
   const { flash, showFlash } = useFlash();
+  const [actionError, setActionError] = useState<string | null>(null);
   const { open, snoozed, closed } = groupThreadItems(items, now);
   const [showSnoozed, setShowSnoozed] = useState(false);
   const [showResolved, setShowResolved] = useState(false);
@@ -2032,6 +2071,7 @@ function ThreadInbox({ threadId }: { threadId: string }) {
       rpc={rpc}
       applyItem={applyItem}
       onFlash={showFlash}
+      onDetachedError={setActionError}
     />
   );
 
@@ -2051,49 +2091,77 @@ function ThreadInbox({ threadId }: { threadId: string }) {
       </div>
     );
   } else {
+    const liveNodes: ReactNode[] = [
+      ...open.map(card),
+      ...(open.length === 0 && snoozed.length === 0
+        ? [
+            <div
+              key="__all-clear"
+              className="flex flex-col items-center gap-3 rounded-xl border border-border bg-card px-4 py-6 text-center"
+            >
+              <span className="grid size-8 place-items-center rounded-full bg-success/12 text-success">
+                <CheckGlyph className="size-4" strokeWidth={2.5} />
+              </span>
+              <p className="text-sm font-medium text-foreground">
+                All clear for this thread
+              </p>
+              <BackToThread threadId={threadId} />
+            </div>,
+          ]
+        : []),
+      ...(snoozed.length > 0
+        ? [
+            <div key="__snoozed-heading" className="-mb-2">
+              <SectionHeading
+                label={`Snoozed (${snoozed.length})`}
+                collapsible={snoozedCollapsible}
+                expanded={snoozedExpanded}
+                onToggle={() => setShowSnoozed((value) => !value)}
+              />
+            </div>,
+          ]
+        : []),
+      ...(snoozedExpanded ? snoozed.map(card) : []),
+    ];
     body = (
       <>
-        {open.length > 0 && (
-          <section aria-label="Waiting" className="space-y-5">
-            {open.map(card)}
-          </section>
-        )}
-        {open.length === 0 && snoozed.length === 0 && (
-          <div className="flex flex-col items-center gap-3 rounded-xl border border-border bg-card px-4 py-6 text-center">
-            <span className="grid size-8 place-items-center rounded-full bg-success/12 text-success">
-              <CheckGlyph className="size-4" strokeWidth={2.5} />
-            </span>
-            <p className="text-sm font-medium text-foreground">
-              All clear for this thread
-            </p>
-            <BackToThread threadId={threadId} />
-          </div>
-        )}
-        {snoozed.length > 0 && (
-          <section aria-label="Snoozed" className="space-y-3">
-            <SectionHeading
-              label={`Snoozed (${snoozed.length})`}
-              collapsible={snoozedCollapsible}
-              expanded={snoozedExpanded}
-              onToggle={() => setShowSnoozed((value) => !value)}
-            />
-            {snoozedExpanded && <div className="space-y-5">{snoozed.map(card)}</div>}
-          </section>
-        )}
+        {/* One flat keyed array so a waking snooze moves its card into place
+            without unmounting an unsent reply. */}
+        <div className="flex flex-col gap-5">{liveNodes}</div>
         {closed.length > 0 && (
           <section aria-label="Resolved" className="space-y-3">
             <SectionHeading
-              label={`Resolved (${closed.length})`}
+              label={`Resolved (${closed.length}${hasMoreClosed ? "+" : ""})`}
               collapsible={resolvedCollapsible}
               expanded={resolvedExpanded}
               onToggle={() => setShowResolved((value) => !value)}
             />
             {resolvedExpanded && (
-              <ul className="divide-y divide-border rounded-xl border border-border bg-card">
-                {closed.map((item) => (
-                  <ResolvedRow key={item.id} item={item} now={now} />
-                ))}
-              </ul>
+              <>
+                <ul className="divide-y divide-border rounded-xl border border-border bg-card">
+                  {closed.map((item) => (
+                    <ResolvedRow key={item.id} item={item} now={now} />
+                  ))}
+                </ul>
+                {hasMoreClosed && (
+                  <div className="flex justify-center pt-1">
+                    {canLoadMoreClosed ? (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={loadingMore}
+                        onClick={loadMoreClosed}
+                      >
+                        {loadingMore ? "Loading…" : "Load older resolved items"}
+                      </Button>
+                    ) : (
+                      <p className="text-xs text-muted-foreground">
+                        Showing the 5,000 newest resolved items.
+                      </p>
+                    )}
+                  </div>
+                )}
+              </>
             )}
           </section>
         )}
@@ -2110,6 +2178,22 @@ function ThreadInbox({ threadId }: { threadId: string }) {
               <p role="alert" className="text-sm text-destructive">
                 {error}
               </p>
+            )}
+            {actionError && (
+              <div
+                role="alert"
+                className="flex items-start justify-between gap-3 rounded-lg border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-sm text-destructive"
+              >
+                <span className="min-w-0 break-words">{actionError}</span>
+                <button
+                  type="button"
+                  aria-label="Dismiss error"
+                  onClick={() => setActionError(null)}
+                  className="shrink-0 rounded-sm p-0.5 text-destructive/80 hover:text-destructive focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+                >
+                  <Icon name="X" className="size-3.5" aria-hidden />
+                </button>
+              </div>
             )}
             {body}
           </div>

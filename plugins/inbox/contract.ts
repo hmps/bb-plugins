@@ -268,10 +268,12 @@ export const rpcContract = defineRpcContract({
     input: z.object({
       includeClosed: z.boolean().optional(),
       threadId: z.string().min(1).max(64).optional(),
+      closedLimit: z.number().int().min(1).max(5_000).optional(),
     }),
     output: z.object({
       items: z.array(itemSchema),
       detection: detectionStatusSchema,
+      hasMoreClosed: z.boolean().optional(),
     }),
   },
   items_get: { input: idInput, output: itemSchema },

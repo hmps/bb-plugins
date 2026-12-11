@@ -89,9 +89,11 @@ export function requestRefresh(rpc: InboxRpc): void {
   });
 }
 
-/** Put an item the server returned into the list; a closed one leaves it. */
+/** Put an item the server returned into the list; a closed one leaves it. Drops stale snapshots. */
 export function upsertItem(item: Item): void {
-  const rest = state.items.filter((existing) => existing.id !== item.id);
+  const existing = state.items.find((entry) => entry.id === item.id);
+  if (existing && existing.updatedAt > item.updatedAt) return;
+  const rest = state.items.filter((entry) => entry.id !== item.id);
   setState({
     ...state,
     items: item.status === "closed" ? rest : [...rest, item],
@@ -129,11 +131,18 @@ export function useInbox(): InboxState & { rpc: InboxRpc } {
   return { ...snapshot, rpc };
 }
 
+export const THREAD_CLOSED_PAGE_SIZE = 200;
+export const THREAD_CLOSED_MAX = 5_000;
+
 export interface ThreadInboxState {
-  /** Every item of the thread, closed ones included. */
+  /** Every loaded item of the thread, closed ones included. */
   items: Item[];
   loaded: boolean;
   error: string | null;
+  hasMoreClosed: boolean;
+  canLoadMoreClosed: boolean;
+  loadingMore: boolean;
+  loadMoreClosed: () => void;
   rpc: InboxRpc;
   /** Put an item the server returned into this list and the shared store. */
   applyItem: (updated: Item) => void;
@@ -146,33 +155,50 @@ export interface ThreadInboxState {
  */
 export function useThreadInbox(threadId: string): ThreadInboxState {
   const rpc = useRpc<RpcContract>();
+  const [closedLimit, setClosedLimit] = useState(THREAD_CLOSED_PAGE_SIZE);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [list, setList] = useState<{
     threadId: string;
     items: Item[];
+    hasMoreClosed: boolean;
     loaded: boolean;
     error: string | null;
-  }>({ threadId, items: [], loaded: false, error: null });
+  }>({ threadId, items: [], hasMoreClosed: false, loaded: false, error: null });
+  const listRef = useRef(list);
+  listRef.current = list;
   const latest = useRef(0);
 
   const reload = useCallback(() => {
     const request = ++latest.current;
-    rpc.call("items_list", { threadId, includeClosed: true }).then(
-      (result) => {
-        if (request !== latest.current) return;
-        setList({ threadId, items: result.items, loaded: true, error: null });
-      },
-      (error: unknown) => {
-        if (request !== latest.current) return;
-        // Keep the last good list; show the error beside it.
-        setList((current) => ({
-          threadId,
-          items: current.threadId === threadId ? current.items : [],
-          loaded: true,
-          error: errorText(error),
-        }));
-      },
-    );
-  }, [rpc, threadId]);
+    rpc
+      .call("items_list", { threadId, includeClosed: true, closedLimit })
+      .then(
+        (result) => {
+          if (request !== latest.current) return;
+          setLoadingMore(false);
+          setList({
+            threadId,
+            items: result.items,
+            hasMoreClosed: result.hasMoreClosed ?? false,
+            loaded: true,
+            error: null,
+          });
+        },
+        (error: unknown) => {
+          if (request !== latest.current) return;
+          setLoadingMore(false);
+          // Keep the last good list; show the error beside it.
+          setList((current) => ({
+            threadId,
+            items: current.threadId === threadId ? current.items : [],
+            hasMoreClosed:
+              current.threadId === threadId ? current.hasMoreClosed : false,
+            loaded: true,
+            error: errorText(error),
+          }));
+        },
+      );
+  }, [rpc, threadId, closedLimit]);
 
   useEffect(() => {
     reload();
@@ -189,14 +215,30 @@ export function useThreadInbox(threadId: string): ThreadInboxState {
     previous.current = connection;
   }, [connection, reload]);
 
+  const loadMoreClosed = useCallback(() => {
+    setLoadingMore(true);
+    setClosedLimit((limit) =>
+      Math.min(THREAD_CLOSED_MAX, limit + THREAD_CLOSED_PAGE_SIZE),
+    );
+  }, []);
+
   const applyItem = useCallback((updated: Item) => {
-    setList((current) => ({
-      ...current,
-      items: [
-        ...current.items.filter((existing) => existing.id !== updated.id),
-        updated,
-      ],
-    }));
+    const current = listRef.current;
+    if (current.threadId !== updated.threadId) return;
+    const existing = current.items.find((entry) => entry.id === updated.id);
+    if (existing && existing.updatedAt > updated.updatedAt) return;
+    setList((prev) => {
+      if (prev.threadId !== updated.threadId) return prev;
+      const prevExisting = prev.items.find((entry) => entry.id === updated.id);
+      if (prevExisting && prevExisting.updatedAt > updated.updatedAt) return prev;
+      return {
+        ...prev,
+        items: [
+          ...prev.items.filter((entry) => entry.id !== updated.id),
+          updated,
+        ],
+      };
+    });
     upsertItem(updated);
   }, []);
 
@@ -206,6 +248,10 @@ export function useThreadInbox(threadId: string): ThreadInboxState {
     items: current ? list.items : [],
     loaded: current && list.loaded,
     error: current ? list.error : null,
+    hasMoreClosed: current && list.hasMoreClosed,
+    canLoadMoreClosed: current && list.hasMoreClosed && closedLimit < THREAD_CLOSED_MAX,
+    loadingMore: current && loadingMore,
+    loadMoreClosed,
     rpc,
     applyItem,
   };

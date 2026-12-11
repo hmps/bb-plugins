@@ -295,7 +295,8 @@ export function createStore(
     const woken = db
       .prepare(
         `UPDATE items
-            SET status = 'open', snoozed_until = NULL, read_at = NULL, updated_at = ?
+            SET status = 'open', snoozed_until = NULL, read_at = NULL,
+                updated_at = MAX(updated_at + 1, ?)
           WHERE status = 'snoozed' AND snoozed_until <= ?`,
       )
       .run(at, at).changes;
@@ -367,7 +368,8 @@ export function createStore(
     const question = fields.question?.trim() ? clip(fields.question.trim(), LIMITS.question) : item.question;
     db.prepare(
       `UPDATE items
-          SET ask_count = ask_count + 1, last_asked_at = ?, updated_at = ?,
+          SET ask_count = ask_count + 1, last_asked_at = ?,
+              updated_at = MAX(updated_at + 1, ?),
               question = ?, question_norm = ?, context = ?, options = ?, recommendation = ?, ref = ?,
               excerpt = ?, thread_title = ?, project_name = ?, ask_key = COALESCE(ask_key, ?)
         WHERE id = ?`,
@@ -429,14 +431,14 @@ export function createStore(
     const item = require(id);
     if (item.readAt !== null) return item;
     const at = now();
-    db.prepare(`UPDATE items SET read_at = ?, updated_at = ? WHERE id = ?`).run(at, at, id);
+    db.prepare(`UPDATE items SET read_at = ?, updated_at = MAX(updated_at + 1, ?) WHERE id = ?`).run(at, at, id);
     return require(id);
   }
 
   function snooze(id: string, until: number): Item {
     require(id);
     db.prepare(
-      `UPDATE items SET status = 'snoozed', snoozed_until = ?, updated_at = ?
+      `UPDATE items SET status = 'snoozed', snoozed_until = ?, updated_at = MAX(updated_at + 1, ?)
         WHERE id = ? AND status != 'closed'`,
     ).run(until, now(), id);
     return require(id);
@@ -445,7 +447,7 @@ export function createStore(
   function unsnooze(id: string): Item {
     require(id);
     db.prepare(
-      `UPDATE items SET status = 'open', snoozed_until = NULL, updated_at = ?
+      `UPDATE items SET status = 'open', snoozed_until = NULL, updated_at = MAX(updated_at + 1, ?)
         WHERE id = ? AND status = 'snoozed'`,
     ).run(now(), id);
     return require(id);
@@ -462,7 +464,7 @@ export function createStore(
     const at = now();
     db.prepare(
       `UPDATE items
-          SET status = 'closed', closed_at = ?, updated_at = ?, close_reason = ?,
+          SET status = 'closed', closed_at = ?, updated_at = MAX(updated_at + 1, ?), close_reason = ?,
               answer = ?, snoozed_until = NULL
         WHERE id = ? AND status != 'closed'`,
     ).run(at, at, reason, answer === null ? null : clip(answer, LIMITS.answer), id);
@@ -494,25 +496,38 @@ export function createStore(
     return [...live, ...closed];
   }
 
-  /** Open and snoozed items of one thread; closed ones too when asked. */
-  function threadItems(
+  /** Open and snoozed items of one thread; closed ones too when asked, plus whether more closed rows exist. */
+  function listThreadPage(
     threadId: string,
     options: { includeClosed?: boolean; closedLimit?: number } = {},
-  ): Item[] {
+  ): { items: Item[]; hasMoreClosed: boolean } {
     wakeSnoozed();
     const live = many(
       `SELECT * FROM items WHERE thread_id = ? AND status != 'closed'
         ORDER BY last_asked_at DESC, id`,
       threadId,
     );
-    if (!options.includeClosed) return live;
+    if (!options.includeClosed) return { items: live, hasMoreClosed: false };
+    const limit = options.closedLimit ?? 200;
     const closed = many(
       `SELECT * FROM items WHERE thread_id = ? AND status = 'closed'
         ORDER BY closed_at DESC, id LIMIT ?`,
       threadId,
-      options.closedLimit ?? 200,
+      limit + 1,
     );
-    return [...live, ...closed];
+    const hasMoreClosed = closed.length > limit;
+    return {
+      items: [...live, ...(hasMoreClosed ? closed.slice(0, limit) : closed)],
+      hasMoreClosed,
+    };
+  }
+
+  /** Open and snoozed items of one thread; closed ones too when asked. */
+  function threadItems(
+    threadId: string,
+    options: { includeClosed?: boolean; closedLimit?: number } = {},
+  ): Item[] {
+    return listThreadPage(threadId, options).items;
   }
 
   /** Not-closed card items, optionally of one thread. */
@@ -703,6 +718,7 @@ export function createStore(
     close,
     closeThread,
     list,
+    listThreadPage,
     threadItems,
     liveCards,
     counts,
