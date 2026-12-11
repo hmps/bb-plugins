@@ -724,36 +724,51 @@ describe("thread page", () => {
     expect(slot.inspection.navigateCalls).toEqual([]);
   });
 
-  it("shows a Reject notification failure even after realtime closes and unmounts the card", async () => {
-    let items: Item[] = [waiting];
-    let rejectCall!: (error: Error) => void;
+  it("keeps every Reject notification failure when realtime closes two cards before both reject", async () => {
+    const second = item({ id: "inb_open2", question: "Deploy now?", readAt: NOW });
+    let items: Item[] = [waiting, second];
+    const rejects: ((error: Error) => void)[] = [];
     const slot = renderSlot(threadPanel, { subPath: "thr_a" }, {
       rpc: {
         items_list: () => ({ items, detection: DETECTION, hasMoreClosed: false }),
         items_reject: () =>
           new Promise((_, reject) => {
-            rejectCall = reject;
+            rejects.push(reject);
           }),
       },
     });
     await screen.findByRole("heading", { name: "Ship it now?" });
 
-    const target = card("Ship it now?");
-    fireEvent.click(within(target).getByRole("button", { name: "Reject" }));
-    fireEvent.change(within(target).getByRole("textbox", { name: "Reason to reject" }), {
-      target: { value: "Not an ask" },
-    });
-    fireEvent.click(within(target).getAllByRole("button", { name: "Reject" }).at(-1)!);
+    for (const q of ["Ship it now?", "Deploy now?"]) {
+      const target = card(q);
+      fireEvent.click(within(target).getByRole("button", { name: "Reject" }));
+      fireEvent.change(within(target).getByRole("textbox", { name: "Reason to reject" }), {
+        target: { value: "Not an ask" },
+      });
+      fireEvent.click(within(target).getAllByRole("button", { name: "Reject" }).at(-1)!);
+    }
 
-    // Server closes the item and emits items-changed before rejecting with the notification warning.
-    items = [{ ...waiting, status: "closed", closeReason: "rejected", answer: "Not an ask", closedAt: NOW, updatedAt: NOW + 1 }];
+    // Server closes both items and emits items-changed before both notification failures return.
+    items = items.map((entry) => ({
+      ...entry,
+      status: "closed" as const,
+      closeReason: "rejected" as const,
+      answer: "Not an ask",
+      closedAt: NOW,
+      updatedAt: NOW + 1,
+    }));
     slot.emitRealtime("items-changed", { openCount: 0, unreadCount: 0 });
     await waitFor(() => expect(screen.queryByRole("article")).toBeNull());
 
-    rejectCall(new Error("Rejected inb_open, but the feedback thread was not told."));
-    expect((await screen.findByRole("alert")).textContent).toContain("feedback thread was not told");
-    fireEvent.click(screen.getByRole("button", { name: "Dismiss error" }));
-    expect(screen.queryByRole("alert")).toBeNull();
+    rejects[0]!(new Error("Rejected inb_open, but feedback failed."));
+    rejects[1]!(new Error("Rejected inb_open2, but source thread failed."));
+    await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(2));
+    const texts = screen.getAllByRole("alert").map((node) => node.textContent);
+    expect(texts[0]).toContain("feedback failed");
+    expect(texts[1]).toContain("source thread failed");
+    fireEvent.click(screen.getAllByRole("button", { name: "Dismiss error" })[0]!);
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expect(screen.getByRole("alert").textContent).toContain("source thread failed");
   });
 
   it("drops a delayed Snooze response when a newer unsnooze has already loaded", async () => {
@@ -796,7 +811,7 @@ describe("thread page", () => {
     expect(screen.queryByRole("button", { name: "Unsnooze" })).toBeNull();
   });
 
-  it("preserves an unsent reply when a snoozed card wakes and moves to open", async () => {
+  it("preserves unsent replies on both waking and sibling snoozed cards", async () => {
     vi.useFakeTimers();
     try {
       const start = 1_800_000_000_000;
@@ -808,24 +823,74 @@ describe("thread page", () => {
         status: "snoozed",
         snoozedUntil: start + 30_000,
       });
-      renderSlot(threadPanel, { subPath: "thr_a" }, { rpc: threadRpc([waking]) });
+      const stillSleeping = item({
+        id: "inb_sleep",
+        question: "Sleep longer?",
+        readAt: start,
+        status: "snoozed",
+        snoozedUntil: start + 3_600_000,
+      });
+      renderSlot(threadPanel, { subPath: "thr_a" }, { rpc: threadRpc([waking, stillSleeping]) });
       await vi.waitFor(() => expect(screen.getByRole("heading", { name: "Wake soon?" })).toBeTruthy());
 
-      const box = within(card("Wake soon?")).getByRole("textbox");
-      fireEvent.change(box, { target: { value: "Draft reply in progress" } });
-      expect(within(card("Wake soon?")).getByRole("button", { name: "Unsnooze" })).toBeTruthy();
+      fireEvent.change(within(card("Wake soon?")).getByRole("textbox"), {
+        target: { value: "Draft on waking card" },
+      });
+      fireEvent.change(within(card("Sleep longer?")).getByRole("textbox"), {
+        target: { value: "Draft on sibling snoozed card" },
+      });
 
-      // Advance past the snooze time and the 60s useNow tick.
+      // Advance past the first snooze time and the 60s useNow tick.
       await act(async () => {
         await vi.advanceTimersByTimeAsync(60_000);
       });
       expect(within(card("Wake soon?")).getByRole("button", { name: "Snooze" })).toBeTruthy();
       expect((within(card("Wake soon?")).getByRole("textbox") as HTMLTextAreaElement).value).toBe(
-        "Draft reply in progress",
+        "Draft on waking card",
+      );
+      // Snoozed stays expanded so the sibling card does not unmount and lose its draft.
+      expect(within(card("Sleep longer?")).getByRole("button", { name: "Unsnooze" })).toBeTruthy();
+      expect((within(card("Sleep longer?")).getByRole("textbox") as HTMLTextAreaElement).value).toBe(
+        "Draft on sibling snoozed card",
       );
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("keeps the Load older button retryable when loading more resolved items fails", async () => {
+    let failNext = true;
+    const older = item({
+      id: "inb_older",
+      question: "Older closed ask",
+      status: "closed",
+      closeReason: "done",
+      closedAt: NOW - 10 * 60_000,
+    });
+    const slot = renderSlot(threadPanel, { subPath: "thr_a" }, {
+      rpc: {
+        items_list: (input: unknown) => {
+          const { closedLimit } = input as { closedLimit?: number };
+          if ((closedLimit ?? 200) > 200 && failNext) {
+            failNext = false;
+            throw new Error("timeout");
+          }
+          const all = (closedLimit ?? 200) > 200;
+          return {
+            items: all ? [resolved, older] : [resolved],
+            hasMoreClosed: !all,
+            detection: DETECTION,
+          };
+        },
+      },
+    });
+    expect(await screen.findByRole("heading", { name: "Resolved (1+)" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Load older resolved items" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("timeout");
+    // Button stays visible and retries the failed 400-item request.
+    fireEvent.click(screen.getByRole("button", { name: "Load older resolved items" }));
+    expect(await screen.findByText("Older closed ask")).toBeTruthy();
+    expect(callsTo(slot, "items_list").filter((call) => (call as { closedLimit?: number }).closedLimit === 400)).toHaveLength(2);
   });
 
   it("loads older resolved items when hasMoreClosed is true", async () => {

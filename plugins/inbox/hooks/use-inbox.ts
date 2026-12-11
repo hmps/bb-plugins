@@ -161,9 +161,17 @@ export function useThreadInbox(threadId: string): ThreadInboxState {
     threadId: string;
     items: Item[];
     hasMoreClosed: boolean;
+    loadedClosedLimit: number;
     loaded: boolean;
     error: string | null;
-  }>({ threadId, items: [], hasMoreClosed: false, loaded: false, error: null });
+  }>({
+    threadId,
+    items: [],
+    hasMoreClosed: false,
+    loadedClosedLimit: 0,
+    loaded: false,
+    error: null,
+  });
   const listRef = useRef(list);
   listRef.current = list;
   const latest = useRef(0);
@@ -180,6 +188,7 @@ export function useThreadInbox(threadId: string): ThreadInboxState {
             threadId,
             items: result.items,
             hasMoreClosed: result.hasMoreClosed ?? false,
+            loadedClosedLimit: closedLimit,
             loaded: true,
             error: null,
           });
@@ -193,6 +202,8 @@ export function useThreadInbox(threadId: string): ThreadInboxState {
             items: current.threadId === threadId ? current.items : [],
             hasMoreClosed:
               current.threadId === threadId ? current.hasMoreClosed : false,
+            loadedClosedLimit:
+              current.threadId === threadId ? current.loadedClosedLimit : 0,
             loaded: true,
             error: errorText(error),
           }));
@@ -216,11 +227,15 @@ export function useThreadInbox(threadId: string): ThreadInboxState {
   }, [connection, reload]);
 
   const loadMoreClosed = useCallback(() => {
+    const base =
+      listRef.current.threadId === threadId
+        ? listRef.current.loadedClosedLimit
+        : 0;
+    const next = Math.min(THREAD_CLOSED_MAX, base + THREAD_CLOSED_PAGE_SIZE);
     setLoadingMore(true);
-    setClosedLimit((limit) =>
-      Math.min(THREAD_CLOSED_MAX, limit + THREAD_CLOSED_PAGE_SIZE),
-    );
-  }, []);
+    if (next === closedLimit) reload();
+    else setClosedLimit(next);
+  }, [threadId, closedLimit, reload]);
 
   const applyItem = useCallback((updated: Item) => {
     const current = listRef.current;
@@ -249,7 +264,8 @@ export function useThreadInbox(threadId: string): ThreadInboxState {
     loaded: current && list.loaded,
     error: current ? list.error : null,
     hasMoreClosed: current && list.hasMoreClosed,
-    canLoadMoreClosed: current && list.hasMoreClosed && closedLimit < THREAD_CLOSED_MAX,
+    canLoadMoreClosed:
+      current && list.hasMoreClosed && list.loadedClosedLimit < THREAD_CLOSED_MAX,
     loadingMore: current && loadingMore,
     loadMoreClosed,
     rpc,

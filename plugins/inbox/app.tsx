@@ -2053,10 +2053,19 @@ function ThreadInbox({ threadId }: { threadId: string }) {
   } = useThreadInbox(threadId);
   const now = useNow();
   const { flash, showFlash } = useFlash();
-  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionErrors, setActionErrors] = useState<{ id: number; text: string }[]>([]);
+  const nextErrorId = useRef(0);
+  const addActionError = useCallback((text: string) => {
+    setActionErrors((current) => [...current, { id: ++nextErrorId.current, text }]);
+  }, []);
   const { open, snoozed, closed } = groupThreadItems(items, now);
   const [showSnoozed, setShowSnoozed] = useState(false);
   const [showResolved, setShowResolved] = useState(false);
+  // Once Snoozed is visible on its own (no open items), keep it open if one
+  // snoozed item wakes so sibling snoozed cards stay mounted with their drafts.
+  useEffect(() => {
+    if (open.length === 0 && snoozed.length > 0) setShowSnoozed(true);
+  }, [open.length, snoozed.length]);
   // Snoozed folds only while open items wait; Resolved only while open or
   // snoozed items do. With nothing else left, each opens by itself.
   const snoozedCollapsible = open.length > 0;
@@ -2071,7 +2080,7 @@ function ThreadInbox({ threadId }: { threadId: string }) {
       rpc={rpc}
       applyItem={applyItem}
       onFlash={showFlash}
-      onDetachedError={setActionError}
+      onDetachedError={addActionError}
     />
   );
 
@@ -2179,22 +2188,27 @@ function ThreadInbox({ threadId }: { threadId: string }) {
                 {error}
               </p>
             )}
-            {actionError && (
+            {actionErrors.map((entry) => (
               <div
+                key={entry.id}
                 role="alert"
                 className="flex items-start justify-between gap-3 rounded-lg border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-sm text-destructive"
               >
-                <span className="min-w-0 break-words">{actionError}</span>
+                <span className="min-w-0 break-words">{entry.text}</span>
                 <button
                   type="button"
                   aria-label="Dismiss error"
-                  onClick={() => setActionError(null)}
+                  onClick={() =>
+                    setActionErrors((current) =>
+                      current.filter((item) => item.id !== entry.id),
+                    )
+                  }
                   className="shrink-0 rounded-sm p-0.5 text-destructive/80 hover:text-destructive focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
                 >
                   <Icon name="X" className="size-3.5" aria-hidden />
                 </button>
               </div>
-            )}
+            ))}
             {body}
           </div>
         </div>
