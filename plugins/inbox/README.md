@@ -33,6 +33,40 @@ Items from before 0.1.5 have no message and open at the end.
 The page refetches on the realtime signal `items-changed`
 (`{ openCount, unreadCount }`), which every write publishes.
 
+### Thread inbox
+
+A thread with open or snoozed items shows an **Inbox (N)** button in its
+header. N is the number of open items. With only snoozed items, the button
+says **Inbox (N snoozed)**. The tooltip gives the counts. The button reads
+the shared item store, so it makes no request of its own. It is hidden when
+the thread has no open or snoozed item.
+
+The button opens the thread inbox, a page with every item of that thread
+(`/plugins/<id>/thread/<threadId>`). The page is not in the left rail or
+the command palette, and the thread list stays in the sidebar. The title
+bar shows the thread title (click it to go back to the thread), then
+"Inbox" and the open count. **Back to thread** and **All inbox** are on
+its right.
+
+- Open items show as cards, unread first, then newest ask first. Each card
+  has all the actions of the item page: answer, Accept recommendation,
+  Done, Snooze, Hand to parent, Reject, and Dismiss. The action runs in
+  place; the page does not go to the Inbox page. An error shows on its own
+  card.
+- The page does not mark items read. An unread card shows a dot.
+- **Jump to message** opens the thread at the item's source message, when
+  the item has one.
+- **Snoozed (N)** shows the snoozed items with their wake time. It is
+  folded while open items wait.
+- **Resolved (N)** lists the closed items: kind, question, close reason,
+  the recorded answer, and age. It is folded while open or snoozed items
+  wait.
+- A thread with no items shows "No inbox items from this thread." A thread
+  with only closed items shows "All clear for this thread" above the
+  Resolved list.
+- A composer at the bottom sends a follow-up message to the thread. It is
+  not shown while the thread loads, or when it is archived or unknown.
+
 ## Actions
 
 | Action         | Effect                                                                                           |

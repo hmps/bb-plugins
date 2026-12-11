@@ -60,6 +60,74 @@ export function groupItems(
   return { open, snoozed };
 }
 
+/** One thread's items in three groups, each sorted, for the thread page. */
+export function groupThreadItems(
+  items: readonly Item[],
+  now: number,
+): { open: Item[]; snoozed: Item[]; closed: Item[] } {
+  const { open, snoozed } = groupItems(items, now);
+  // The newest close first; an old row without a close time sorts by update.
+  const closed = items
+    .filter((item) => item.status === "closed")
+    .sort((a, b) => (b.closedAt ?? b.updatedAt) - (a.closedAt ?? a.updatedAt));
+  return { open, snoozed, closed };
+}
+
+export interface ThreadCounts {
+  open: number;
+  /** Open items that are unread. */
+  unread: number;
+  snoozed: number;
+}
+
+/**
+ * Open, unread, and snoozed counts per thread. With `threadIds`, the result
+ * has an entry for each of them (zero counts included) and for no other.
+ */
+export function countsByThread(
+  items: readonly Item[],
+  now: number,
+  threadIds?: readonly string[],
+): Record<string, ThreadCounts> {
+  const counts: Record<string, ThreadCounts> = {};
+  const only = threadIds ? new Set(threadIds) : null;
+  for (const id of threadIds ?? []) counts[id] = { open: 0, unread: 0, snoozed: 0 };
+  for (const item of items) {
+    if (item.status === "closed" || (only && !only.has(item.threadId))) continue;
+    const entry = (counts[item.threadId] ??= { open: 0, unread: 0, snoozed: 0 });
+    if (isSnoozed(item, now)) entry.snoozed += 1;
+    else {
+      entry.open += 1;
+      if (isUnread(item)) entry.unread += 1;
+    }
+  }
+  return counts;
+}
+
+/** The thread header button's label and tooltip, or null when nothing waits. */
+export function threadButtonText(
+  counts: ThreadCounts | undefined,
+): { label: string; detail: string } | null {
+  if (!counts || (counts.open === 0 && counts.snoozed === 0)) return null;
+  const snoozedPart = `${counts.snoozed} snoozed`;
+  if (counts.open === 0) {
+    return {
+      label: `Inbox (${snoozedPart})`,
+      detail: `${counts.snoozed} snoozed inbox ${plural(counts.snoozed, "item")} from this thread`,
+    };
+  }
+  const parts = [
+    `${counts.open} inbox ${plural(counts.open, "item")} from this thread ${counts.open === 1 ? "waits" : "wait"} on you`,
+  ];
+  if (counts.unread > 0) parts.push(`${counts.unread} unread`);
+  if (counts.snoozed > 0) parts.push(snoozedPart);
+  return { label: `Inbox (${counts.open})`, detail: parts.join(" · ") };
+}
+
+function plural(count: number, word: string): string {
+  return count === 1 ? word : `${word}s`;
+}
+
 export interface InboxBadge {
   count: number;
   label: string;

@@ -2,7 +2,13 @@
 // stay in sync. Every consumer reads the same module-level state; the first
 // mount loads it, and each "items-changed" signal or reconnect reloads it.
 // Requests made in the same tick collapse into one `items_list` call.
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   useRealtime,
   useRealtimeConnectionState,
@@ -121,6 +127,88 @@ export function useInbox(): InboxState & { rpc: InboxRpc } {
   }, [connection, rpc]);
 
   return { ...snapshot, rpc };
+}
+
+export interface ThreadInboxState {
+  /** Every item of the thread, closed ones included. */
+  items: Item[];
+  loaded: boolean;
+  error: string | null;
+  rpc: InboxRpc;
+  /** Put an item the server returned into this list and the shared store. */
+  applyItem: (updated: Item) => void;
+}
+
+/**
+ * One thread's items, closed ones included, for the thread page. It loads on
+ * mount and reloads on each "items-changed" signal and reconnect. A response
+ * that arrives after a newer request started is dropped.
+ */
+export function useThreadInbox(threadId: string): ThreadInboxState {
+  const rpc = useRpc<RpcContract>();
+  const [list, setList] = useState<{
+    threadId: string;
+    items: Item[];
+    loaded: boolean;
+    error: string | null;
+  }>({ threadId, items: [], loaded: false, error: null });
+  const latest = useRef(0);
+
+  const reload = useCallback(() => {
+    const request = ++latest.current;
+    rpc.call("items_list", { threadId, includeClosed: true }).then(
+      (result) => {
+        if (request !== latest.current) return;
+        setList({ threadId, items: result.items, loaded: true, error: null });
+      },
+      (error: unknown) => {
+        if (request !== latest.current) return;
+        // Keep the last good list; show the error beside it.
+        setList((current) => ({
+          threadId,
+          items: current.threadId === threadId ? current.items : [],
+          loaded: true,
+          error: errorText(error),
+        }));
+      },
+    );
+  }, [rpc, threadId]);
+
+  useEffect(() => {
+    reload();
+  }, [reload]);
+
+  useRealtime(ITEMS_CHANGED_CHANNEL, () => reload());
+
+  const connection = useRealtimeConnectionState();
+  const previous = useRef(connection);
+  useEffect(() => {
+    if (previous.current === "reconnecting" && connection === "connected") {
+      reload();
+    }
+    previous.current = connection;
+  }, [connection, reload]);
+
+  const applyItem = useCallback((updated: Item) => {
+    setList((current) => ({
+      ...current,
+      items: [
+        ...current.items.filter((existing) => existing.id !== updated.id),
+        updated,
+      ],
+    }));
+    upsertItem(updated);
+  }, []);
+
+  // A list for another thread is stale while the new one loads.
+  const current = list.threadId === threadId;
+  return {
+    items: current ? list.items : [],
+    loaded: current && list.loaded,
+    error: current ? list.error : null,
+    rpc,
+    applyItem,
+  };
 }
 
 /** The current time, updated every minute, for ages and snooze wake-ups. */
