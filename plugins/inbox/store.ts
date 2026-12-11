@@ -494,14 +494,25 @@ export function createStore(
     return [...live, ...closed];
   }
 
-  /** Open and snoozed items of one thread. */
-  function threadItems(threadId: string): Item[] {
+  /** Open and snoozed items of one thread; closed ones too when asked. */
+  function threadItems(
+    threadId: string,
+    options: { includeClosed?: boolean; closedLimit?: number } = {},
+  ): Item[] {
     wakeSnoozed();
-    return many(
+    const live = many(
       `SELECT * FROM items WHERE thread_id = ? AND status != 'closed'
         ORDER BY last_asked_at DESC, id`,
       threadId,
     );
+    if (!options.includeClosed) return live;
+    const closed = many(
+      `SELECT * FROM items WHERE thread_id = ? AND status = 'closed'
+        ORDER BY closed_at DESC, id LIMIT ?`,
+      threadId,
+      options.closedLimit ?? 200,
+    );
+    return [...live, ...closed];
   }
 
   /** Not-closed card items, optionally of one thread. */

@@ -95,6 +95,35 @@ describe("store lifecycle", () => {
     expect(store.list({ includeClosed: true })).toHaveLength(3);
   });
 
+  it("lists one thread's live and closed items in order and excludes other threads", () => {
+    const { store, advance } = setup();
+    const open = store.insert({ ...ask, threadId: "thr_a", question: "Open?" });
+    advance(1_000);
+    const snoozed = store.insert({ ...ask, threadId: "thr_a", question: "Snoozed?" });
+    store.snooze(snoozed.id, T0 + 61_000);
+    advance(1_000);
+    const closedOld = store.insert({ ...ask, threadId: "thr_a", question: "Closed old?" });
+    store.close(closedOld.id, "answered", "First");
+    advance(1_000);
+    const closedNew = store.insert({ ...ask, threadId: "thr_a", question: "Closed new?" });
+    store.close(closedNew.id, "done");
+    const otherOpen = store.insert({ ...ask, threadId: "thr_b", question: "Other?" });
+    const otherClosed = store.insert({ ...ask, threadId: "thr_b", question: "Other closed?" });
+    store.close(otherClosed.id, "dismissed");
+
+    expect(store.threadItems("thr_a").map((item) => item.id)).toEqual([snoozed.id, open.id]);
+    expect(store.threadItems("thr_a", { includeClosed: true }).map((item) => item.id)).toEqual([
+      snoozed.id,
+      open.id,
+      closedNew.id,
+      closedOld.id,
+    ]);
+    expect(
+      store.threadItems("thr_a", { includeClosed: true, closedLimit: 1 }).map((item) => item.id),
+    ).toEqual([snoozed.id, open.id, closedNew.id]);
+    expect(store.threadItems("thr_b").map((item) => item.id)).toEqual([otherOpen.id]);
+  });
+
   it("keeps the last detection log rows", () => {
     const { store, db } = setup();
     const row = {
