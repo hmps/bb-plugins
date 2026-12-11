@@ -263,12 +263,17 @@ export type DetectionStatus = z.infer<typeof detectionStatusSchema>;
 const idInput = z.object({ id: z.string().min(1).max(64) });
 
 export const rpcContract = defineRpcContract({
-  /** Open and snoozed items, newest ask first; closed ones with includeClosed. */
+  /** Open and snoozed items, newest ask first; closed ones with includeClosed; scoped to one thread with threadId. */
   items_list: {
-    input: z.object({ includeClosed: z.boolean().optional() }),
+    input: z.object({
+      includeClosed: z.boolean().optional(),
+      threadId: z.string().min(1).max(64).optional(),
+      closedLimit: z.number().int().min(1).max(5_000).optional(),
+    }),
     output: z.object({
       items: z.array(itemSchema),
       detection: detectionStatusSchema,
+      hasMoreClosed: z.boolean().optional(),
     }),
   },
   items_get: { input: idInput, output: itemSchema },

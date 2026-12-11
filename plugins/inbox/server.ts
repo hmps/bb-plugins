@@ -1228,10 +1228,26 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
     // RPC
 
     bb.rpc.register(rpcContract, {
-      async items_list({ includeClosed }) {
+      async items_list({ includeClosed, threadId, closedLimit }) {
+        const include = includeClosed ?? false;
+        const detectionStatus = (await detection()).status;
+        if (threadId) {
+          const page = store.listThreadPage(threadId, {
+            includeClosed: include,
+            ...(closedLimit !== undefined ? { closedLimit } : {}),
+          });
+          return {
+            items: page.items,
+            hasMoreClosed: page.hasMoreClosed,
+            detection: detectionStatus,
+          };
+        }
         return {
-          items: store.list({ includeClosed: includeClosed ?? false }),
-          detection: (await detection()).status,
+          items: store.list({
+            includeClosed: include,
+            ...(closedLimit !== undefined ? { closedLimit } : {}),
+          }),
+          detection: detectionStatus,
         };
       },
       items_get({ id }) {
