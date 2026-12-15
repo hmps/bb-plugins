@@ -6,7 +6,7 @@ import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 import type { HomeItem, Overview } from "./contract";
 import { resetHomeStore } from "./hooks/use-home";
-import { clip, dayLine, greetingFor, summarize } from "./lib/home";
+import { age, askedTitle, clip, dayLine, greetingFor, summarize } from "./lib/home";
 
 const app = await loadPluginApp(() => import("./app"));
 const panel = app.navPanels[0]!;
@@ -243,10 +243,10 @@ describe("page layout", () => {
     expect(closed.map((row) => row.textContent)).toEqual(["Rename the repo"]);
     expect(within(closed[0]!).getByText("Rename the repo").className).toContain("line-through");
     expect(screen.getAllByTestId("home-checklist-item").map((row) => row.textContent)).toEqual([
-      "Ship it now?",
-      "Pick a database",
-      "Deploy to staging?",
-      "Rotate the API key",
+      "Ship it now?1h",
+      "Pick a database1h",
+      "Deploy to staging?1h",
+      "Rotate the API key1h",
     ]);
 
     // Only the running thread moves; the idle one stays out.
@@ -776,5 +776,38 @@ describe("summary text", () => {
       "Use the managed Postgres…",
     );
     expect(clip("Short", 30)).toBe("Short");
+  });
+});
+
+describe("request age", () => {
+  const DAY = 24 * 60 * MINUTE;
+  const now = new Date(2026, 11, 15, 12, 0).getTime();
+
+  it("shows one short unit, then the date after eight weeks", () => {
+    expect(age(now - 30_000, now)).toBe("now");
+    expect(age(now + MINUTE, now)).toBe("now");
+    expect(age(now - 4 * MINUTE, now)).toBe("4m");
+    expect(age(now - 119 * MINUTE, now)).toBe("1h");
+    expect(age(now - 23 * 60 * MINUTE, now)).toBe("23h");
+    expect(age(now - DAY, now)).toBe("1d");
+    expect(age(now - 6 * DAY, now)).toBe("6d");
+    expect(age(now - 7 * DAY, now)).toBe("1w");
+    expect(age(now - 55 * DAY, now)).toBe("7w");
+    expect(age(new Date(2026, 9, 3, 9, 0).getTime(), now)).toBe("Oct 3");
+    expect(age(new Date(2025, 9, 3, 9, 0).getTime(), now)).toBe("Oct 3, 2025");
+  });
+
+  it("gives the full date and time on hover", () => {
+    expect(askedTitle(new Date(2026, 11, 8, 14, 5).getTime())).toBe(
+      "Asked Tuesday, December 8, 2026 at 2:05 PM",
+    );
+  });
+
+  it("shows on each card header, with the full date as its title", async () => {
+    renderHome();
+    const header = (await screen.findAllByTestId("home-card"))[0]!.querySelector("header")!;
+    const label = within(header).getByTestId("home-age");
+    expect(label.textContent).toBe("1h");
+    expect(label.getAttribute("title")).toBe(askedTitle(NOW - 60 * MINUTE));
   });
 });

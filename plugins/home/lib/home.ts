@@ -284,6 +284,36 @@ export function elapsed(since: number, now: number): string {
   return `${Math.floor(hours / 24)}d`;
 }
 
+const DAY = 24 * HOUR;
+
+/**
+ * How old a request is, in one short unit: "now", "6m", "3h", "2d", "3w";
+ * from eight weeks on, the date ("Oct 3", or "Oct 3, 2025" in another year).
+ */
+export function age(since: number, now: number): string {
+  const ms = Math.max(0, now - since);
+  if (ms < MINUTE) return "now";
+  if (ms < HOUR) return `${Math.floor(ms / MINUTE)}m`;
+  if (ms < DAY) return `${Math.floor(ms / HOUR)}h`;
+  if (ms < 7 * DAY) return `${Math.floor(ms / DAY)}d`;
+  if (ms < 56 * DAY) return `${Math.floor(ms / (7 * DAY))}w`;
+  const date = new Date(since);
+  const sameYear = date.getFullYear() === new Date(now).getFullYear();
+  return date.toLocaleDateString(DATE_LOCALE, {
+    month: "short",
+    day: "numeric",
+    ...(sameYear ? {} : { year: "numeric" }),
+  });
+}
+
+/** "Asked Tuesday, December 8, 2026 at 2:05 PM", for the hover title of an age. */
+export function askedTitle(at: number): string {
+  const date = new Date(at);
+  const day = date.toLocaleDateString(DATE_LOCALE, { weekday: "long", month: "long", day: "numeric", year: "numeric" });
+  const time = date.toLocaleTimeString(DATE_LOCALE, { hour: "numeric", minute: "2-digit" });
+  return `Asked ${day} at ${time}`;
+}
+
 export interface SnoozeChoice {
   label: string;
   until: number;
