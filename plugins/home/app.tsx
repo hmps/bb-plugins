@@ -43,6 +43,8 @@ import {
   canReply,
   dayLine,
   describe,
+  age,
+  askedTitle,
   elapsed,
   greetingFor,
   isMoving,
@@ -431,15 +433,31 @@ function SummaryBlock({
   );
 }
 
+/** How old a request is, small and muted; the full date shows on hover. */
+function Age({ since, now }: { since: number; now: number }) {
+  return (
+    <time
+      dateTime={new Date(since).toISOString()}
+      title={askedTitle(since)}
+      data-testid="home-age"
+      className="shrink-0 text-xs tabular-nums text-muted-foreground"
+    >
+      {age(since, now)}
+    </time>
+  );
+}
+
 function Checklist({
   open,
   recentlyClosed,
   activeId,
+  now,
   onSelect,
 }: {
   open: readonly HomeItem[];
   recentlyClosed: readonly HomeItem[];
   activeId: string | null;
+  now: number;
   onSelect: (item: HomeItem) => void;
 }) {
   const [showAll, setShowAll] = useState(false);
@@ -485,6 +503,7 @@ function Checklist({
                 {item.readAt === null && (
                   <UnreadDot />
                 )}
+                <Age since={item.createdAt} now={now} />
               </button>
             </li>
           );
@@ -781,6 +800,7 @@ function ItemCard({
           {item.question}
         </h3>
         {unread && <UnreadDot />}
+        <Age since={item.createdAt} now={now} />
         <div className="-my-1 flex shrink-0 items-center">
           <SnoozeMenu
             now={now}
@@ -1242,6 +1262,7 @@ function HomePage(_props: PluginNavPanelProps) {
                 open={open}
                 recentlyClosed={overview.recentlyClosed}
                 activeId={activeId}
+                now={now}
                 onSelect={select}
               />
             )}
