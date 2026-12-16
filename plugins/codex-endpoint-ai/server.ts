@@ -39,7 +39,7 @@ export default function plugin(bb: BbPluginApi) {
       label: "Model",
       description: "Model id sent to the Codex provider's Responses endpoint.",
       default: DEFAULT_MODEL,
-      experimental_schema: z.string().trim().min(1, "Enter a model id").max(200),
+      experimental_schema: z.string().max(200).refine((value) => value.trim().length > 0, "Enter a model id"),
     },
     reasoningEffort: {
       type: "select",

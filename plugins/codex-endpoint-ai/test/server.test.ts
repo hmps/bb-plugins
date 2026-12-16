@@ -71,6 +71,13 @@ async function completeThrough(service: PluginAiServiceDeclaration, prompt: stri
 }
 
 describe("server registration and routing", () => {
+  it("accepts surrounding model spaces without transforming the saved setting", async () => {
+    const { title, harness } = loadPlugin();
+    await harness.behavior.setSettings({ model: " gpt-6-luna " });
+    expect((await completeThrough(title, TITLE_PROMPT)).body.model).toBe("gpt-6-luna");
+    await expect(harness.behavior.setSettings({ model: "   " })).rejects.toThrow("Enter a model id");
+  });
+
   it("registers a titles service and a commits service with their own instructions settings", () => {
     const { harness } = loadPlugin();
     const services = harness.registrations.aiServiceRegistrations;
