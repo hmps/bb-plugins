@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import os from "node:os";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { EndpointError } from "../lib/errors.ts";
@@ -127,13 +128,13 @@ describe("completeText", () => {
     // The helper got its exact argv and cwd.
     const helper = sandbox.readRecord<HelperRecord>(sandbox.helperRecord);
     expect(helper?.argv).toEqual(["token", sandbox.helperRecord, "helper-token-1"]);
-    expect(helper?.cwd).toBe(sandbox.helperCwd);
+    expect(helper?.cwd).toBe(realpathSync(sandbox.helperCwd));
 
     // Codex ran as `codex app-server` from a neutral cwd with CODEX_HOME kept,
     // and nothing it started outlives the request.
     const codex = sandbox.readRecord<CodexRecord>(sandbox.codexRecord);
     expect(codex?.argv).toEqual(["app-server"]);
-    expect(codex?.cwd).toBe(os.homedir());
+    expect(codex?.cwd).toBe(realpathSync(os.homedir()));
     expect(codex?.codexHome).toBe(sandbox.codexHome);
     expect(await waitUntilDead([codex!.pid, codex!.grandchildPid])).toBe(true);
   });
