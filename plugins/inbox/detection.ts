@@ -129,7 +129,10 @@ function buildDecisionsRequest(model: string, input: string, openItems: Detectio
       ...openItems.map(({ id }) => ({
         type: "predicate",
         name: `resolved_${id}`,
-        instructions: `Does the reply show that open item ${JSON.stringify(id)} is resolved and needs no further user action?`,
+        instructions: `Does the reply show that open item ${JSON.stringify(id)} is resolved and needs no further user action? ` +
+          "Also count it when the conversation made the item moot: the user dropped or changed the plan it serves, " +
+          "or moved on to a different plan so the requested input is no longer needed. " +
+          "A follow-up question about the same task does not make it moot.",
       })),
     ],
   };
@@ -505,8 +508,10 @@ export function createDetector({
             name: `answered_${id}`,
             instructions: `Does the user's message answer open item ${JSON.stringify(id)}? ` +
               "An explicit choice, approval, refusal, or confirmation that the task is done counts. " +
+              "A message that shows the ask no longer applies also counts: the user dropped or changed the plan the item serves, " +
+              "or clearly moved on to a different plan so the requested input is no longer needed. " +
               "Count a short reply only if it clearly applies to this item. " +
-              "An unrelated message, follow-up question, or request for more information does not count.",
+              "An unrelated message, or a follow-up question or request for more information about the same task, does not count.",
           })),
         }, signal);
         try {
