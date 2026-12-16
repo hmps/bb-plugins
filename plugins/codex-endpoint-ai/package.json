@@ -13,7 +13,7 @@
   },
   "bb": {
     "name": "Codex Endpoint AI",
-    "description": "Adds the Codex endpoint AI service for thread titles and commit messages. It sends each request to the custom Responses provider that Codex uses on the primary machine, with that provider's own auth command, env key, or bearer token. No voice input.",
+    "description": "Adds the Codex titles and Codex commits AI services for thread titles and commit messages, each with its own instructions. They send each request to the custom Responses provider that Codex uses on the primary machine, with that provider's own auth command, env key, or bearer token. No voice input.",
     "branding": {
       "icon": "Sparkles"
     },
@@ -35,6 +35,8 @@
     "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^22.0.0",
     "@types/react": "^19.3.4",
+    "better-sqlite3": "^12.11.1",
+    "cron-parser": "^5.10.7",
     "hono": "^4.13.27",
     "typescript": "^5.7.0",
     "vitest": "^4.1.12"

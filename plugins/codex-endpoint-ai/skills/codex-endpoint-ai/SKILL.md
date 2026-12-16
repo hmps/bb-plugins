@@ -1,13 +1,22 @@
 ---
 name: codex-endpoint-ai
-description: Use when the user asks about the "Codex endpoint AI" service for bb thread titles or commit messages, its model, reasoning effort, or custom instructions, or why it is not ready.
+description: Use when the user asks about the "Codex titles" or "Codex commits" AI services (plugin codex-endpoint-ai) for bb thread titles or commit messages, their model, reasoning effort, title or commit instructions, or why they are not ready.
 ---
 
 # Codex endpoint AI
 
-The `codex-endpoint-ai` plugin adds one bb AI service, **Codex endpoint AI**
-(service id `codex-endpoint-ai`). It writes thread titles and commit
-messages. It has no voice input.
+The `codex-endpoint-ai` plugin adds two bb text AI services:
+
+| Service id | Name | Use it for | Instructions setting |
+| --- | --- | --- | --- |
+| `codex-titles` | Codex titles | thread titles | `titleInstructions` |
+| `codex-commits` | Codex commits | commit messages | `commitInstructions` |
+
+bb does not tell an AI service which task a request is for. So each service
+sends only its own instructions setting. Both services show in both task
+pickers, and Automatic cannot choose the right one. Select `codex-titles` for
+thread titles and `codex-commits` for commit messages. They have no voice
+input.
 
 ## How a request is routed
 
@@ -46,30 +55,35 @@ service), `requires_openai_auth`, other built-in providers such as `ollama`,
 | --- | --- | --- |
 | `model` | `gpt-6-luna` | Model id sent to the endpoint. |
 | `reasoningEffort` | `low` | `reasoning.effort`; `default` leaves it out. Values: `default`, `none`, `minimal`, `low`, `medium`, `high`. |
-| `customInstructions` | empty | Extra preferences for titles and commit messages. |
+| `titleInstructions` | empty | Extra preferences for thread titles. Only `codex-titles` sends it. At most 4000 characters. |
+| `commitInstructions` | empty | Extra preferences for commit messages. Only `codex-commits` sends it. At most 4000 characters. |
 
-Custom instructions go in the request's `instructions` field. bb's own
-prompt stays unchanged in `input`, so bb's output format request still
-applies. Empty instructions keep the default behavior. Examples:
+`model` and `reasoningEffort` apply to both services. The instructions go in
+the request's `instructions` field. bb's own prompt stays unchanged in
+`input`, so bb's output format request still applies. Empty instructions
+keep the default behavior. A change to one instructions setting does not
+change the other service's requests. Examples:
 
-- Language: `Write in Swedish.`
-- Length: `Keep titles to at most 6 words.`
-- Style: `Use Conventional Commits prefixes such as fix: and feat:.`
+- Title language and length: `Write in Swedish.` and `Keep titles to at most 6 words.`
+- Commit style: `Use Conventional Commits prefixes such as fix: and feat:.`
+- Commit language: `Write the commit message in English.`
 
 ```sh
 bb plugin config codex-endpoint-ai
 bb plugin config codex-endpoint-ai set model gpt-6-luna
 bb plugin config codex-endpoint-ai set reasoningEffort low
-bb plugin config codex-endpoint-ai set customInstructions "$(printf 'Write in Swedish.\nKeep titles to at most 6 words.')"
-bb plugin config codex-endpoint-ai unset customInstructions
+bb plugin config codex-endpoint-ai set titleInstructions "$(printf 'Write in Swedish.\nKeep titles to at most 6 words.')"
+bb plugin config codex-endpoint-ai set commitInstructions "Use Conventional Commits prefixes such as fix: and feat:."
+bb plugin config codex-endpoint-ai unset titleInstructions
+bb plugin config codex-endpoint-ai unset commitInstructions
 ```
 
-## Select and test the service
+## Select and test the services
 
 ```sh
 bb settings ai-services show
-bb settings ai-services set thread-title codex-endpoint-ai
-bb settings ai-services set commit-message codex-endpoint-ai
+bb settings ai-services set thread-title codex-titles
+bb settings ai-services set commit-message codex-commits
 bb settings ai-services test thread-title
 bb settings ai-services test commit-message
 ```
@@ -78,7 +92,7 @@ Settings → AI services shows the same choices and the status message.
 
 ## When it is not ready
 
-The status message says why. Common causes:
+Both services share one status check. The status message says why. Common causes:
 
 - Codex uses the built-in `openai` provider. Choose the built-in Codex
   service instead.
