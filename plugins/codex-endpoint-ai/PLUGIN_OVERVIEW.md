@@ -3,10 +3,16 @@ Codex uses on your primary machine.
 
 ## What you get
 
-- A **Codex endpoint AI** service in Settings → AI services, for thread titles
-  and commit messages. It has no voice input.
-- Settings for the model (default `gpt-6-luna`), the reasoning effort, and
-  optional custom instructions, such as a language, a length, or a style.
+- Two services in Settings → AI services: **Codex titles** for thread titles
+  and **Codex commits** for commit messages. They have no voice input.
+- Settings for the model (default `gpt-6-luna`) and the reasoning effort,
+  shared by both services.
+- Separate optional instructions for titles and for commit messages, such as
+  a language, a length, or a style.
+
+Select **Codex titles** for thread titles and **Codex commits** for commit
+messages. Both services show in both pickers, and Automatic cannot tell them
+apart, so pick each one yourself.
 
 ## How it works
 
