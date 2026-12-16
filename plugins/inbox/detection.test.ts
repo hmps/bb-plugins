@@ -660,6 +660,31 @@ describe("inbox detection", () => {
     expect(responsesBody.input).toBe(body.input);
   });
 
+  it("counts an ask that became moot as resolved in the reply check", async () => {
+    const { detect, fetch, input } = setup("Fine, we skip the wiring.", [openItem]);
+    fetch.mockResolvedValueOnce(Response.json({
+      answers: [predicate(`resolved_${openItem.id}`, 0.9), predicate("ask", 0.05), novelty("covered")],
+    }));
+    await detect(input);
+    const body = JSON.parse(String(fetch.mock.calls[0][1]?.body));
+    const resolved = body.questions.find((q: { name: string }) => q.name === `resolved_${openItem.id}`);
+    expect(resolved.instructions).toContain("made the item moot");
+    expect(resolved.instructions).toContain("follow-up question about the same task does not");
+  });
+
+  it("counts a message that drops the plan as an answer", async () => {
+    const { fetch } = setup("");
+    fetch.mockResolvedValueOnce(Response.json({ answers: [predicate(`answered_${openItem.id}`, 0.9)] }));
+    const { checkAnswer } = createDetector({ apiKey, baseUrl: baseUrl + "/", fetch });
+    const result = await checkAnswer("i gave up on that idea", [
+      { id: openItem.id, question: openItem.question } as never,
+    ]);
+    expect(result.answeredItemIds).toEqual([openItem.id]);
+    const body = JSON.parse(String(fetch.mock.calls[0][1]?.body));
+    expect(body.questions[0].instructions).toContain("dropped or changed the plan");
+    expect(body.questions[0].instructions).toContain("about the same task, does not count");
+  });
+
   it("returns only items at or above the resolve threshold", async () => {
     const otherItem = { ...openItem, id: "inb_other" };
     const { detect, fetch, input } = setup("We chose EU.", [openItem, otherItem]);
