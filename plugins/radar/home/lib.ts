@@ -313,17 +313,6 @@ export interface SnoozeChoice {
   until: number;
 }
 
-/** "14:00" today, "Mon 09:00" within the week, else "Dec 24 09:00". */
-export function wakeLabel(until: number, now: number): string {
-  const date = new Date(until);
-  const time = date.toLocaleTimeString(DATE_LOCALE, { hour: "2-digit", minute: "2-digit" });
-  if (new Date(now).toDateString() === date.toDateString()) return time;
-  if (until - now < 6 * 24 * 60 * 60 * 1000) {
-    return `${date.toLocaleDateString(DATE_LOCALE, { weekday: "short" })} ${time}`;
-  }
-  return `${date.toLocaleDateString(DATE_LOCALE, { month: "short", day: "numeric" })} ${time}`;
-}
-
 /** Later today (+3h), tomorrow 09:00, and next Monday 09:00, local time. */
 export function snoozeChoices(now: number): SnoozeChoice[] {
   const tomorrow = new Date(now);

@@ -58,7 +58,6 @@ import {
   type AnswerInput,
   type CardAction,
   type KnownKind,
-  wakeLabel,
 } from "./lib";
 import {
   markReadLocally,
@@ -85,6 +84,7 @@ import {
   XGlyph,
 } from "./glyphs";
 import { TrayGlyph } from "../components/ui/glyphs";
+import { wakeLabel } from "../lib/inbox";
 import { cn } from "../lib/utils";
 
 const PANEL_ID = "home";

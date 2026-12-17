@@ -32,12 +32,12 @@ global inbox: there is no separate Inbox page.
 
 - **Left column:** a greeting, a short summary, a checklist of open items
   (items closed in the last day are struck through), and the threads that run
-  now. Below them: **Snoozed (N)**, folded, with each wake time and a
-  **Wake now** button; then one line that tells if detection is on.
+  now. Below them, one line tells if detection is on.
 - **Right column:** one card for each open item, with inline actions: answer
   an option, reply in your own words, approve, mark done, snooze, dismiss,
   reject, open the chat in the side panel, open the thread inbox, or open the
-  full thread.
+  full thread. Below the cards: **Snoozed (N)**, folded, with each wake time
+  and a **Wake now** button.
 - **Bottom:** a composer that starts a new thread and opens it.
 - **Side panel:** a "Chat" tab that shows the live chat of a card's thread
   (or of a moving thread) beside the page.
