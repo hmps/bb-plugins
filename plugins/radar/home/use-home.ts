@@ -1,19 +1,20 @@
 // One small store for the badge and the page, so both show the same counts.
-// The Inbox plugin's realtime signal belongs to the Inbox, so Home cannot
-// hear it. Home reloads instead: on mount, every POLL_MS while mounted, when
-// the window gets focus, after a reconnect, and on Home's own "home-changed"
-// signal. Requests made in the same tick collapse into one call.
+// Home reloads on mount, on each "items-changed" signal (any change to an
+// item, from any surface), after a reconnect, when the window gets focus, and
+// every POLL_MS while mounted, as a safety net. Requests made in the same tick
+// collapse into one call.
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   useRealtime,
   useRealtimeConnectionState,
   useRpc,
 } from "@get-bb/plugin-sdk/app";
-import type { HomeItem, Overview, RpcContract } from "../contract";
+import type { RpcContract } from "../contract";
+import type { HomeItem, Overview } from "./contract";
 
-/** The realtime channel (HOME_CHANGED in contract.ts), inlined so zod stays out of the bundle. */
-const HOME_CHANGED_CHANNEL = "home-changed";
-export const POLL_MS = 20_000;
+/** The realtime channel (ITEMS_CHANGED in ../contract.ts), inlined so zod stays out of the bundle. */
+const ITEMS_CHANGED_CHANNEL = "items-changed";
+export const POLL_MS = 60_000;
 
 export type HomeRpc = ReturnType<typeof useRpc<RpcContract>>;
 
@@ -87,16 +88,27 @@ export function removeOpenItem(id: string, closed: boolean, now: number): void {
   const recentlyClosed: HomeItem[] = closed
     ? [{ ...item, status: "closed", closedAt: now }, ...overview.recentlyClosed].slice(0, 3)
     : overview.recentlyClosed;
+  // Not closed means snoozed: it waits in the snoozed group until the reload.
+  const snoozed = closed ? overview.snoozed : [...overview.snoozed, { ...item, status: "snoozed" }];
   setState({
     ...state,
     overview: {
       ...overview,
       open,
+      snoozed,
       recentlyClosed,
-      snoozedCount: overview.snoozedCount + (closed ? 0 : 1),
+      snoozedCount: snoozed.length,
       unreadCount: open.filter((candidate) => candidate.readAt === null).length,
     },
   });
+}
+
+/** Take a snoozed item off the snoozed group at once (woken or dismissed). */
+export function removeSnoozedItem(id: string): void {
+  const overview = state.overview;
+  if (!overview) return;
+  const snoozed = overview.snoozed.filter((item) => item.id !== id);
+  setState({ ...state, overview: { ...overview, snoozed, snoozedCount: snoozed.length } });
 }
 
 /** Show an item as read at once. */
@@ -165,7 +177,7 @@ export function useHome(): HomeState & { rpc: HomeRpc } {
     return startPolling(rpc);
   }, [rpc]);
 
-  useRealtime(HOME_CHANGED_CHANNEL, () => requestRefresh(rpc));
+  useRealtime(ITEMS_CHANGED_CHANNEL, () => requestRefresh(rpc));
 
   // Realtime signals are not replayed, so reload after a reconnect.
   const connection = useRealtimeConnectionState();

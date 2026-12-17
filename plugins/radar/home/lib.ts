@@ -1,6 +1,6 @@
 // Pure logic for the Home page: greeting, summary lines, card actions, and
 // times. No React, no SDK runtime; app.tsx and the tests import it.
-import type { CardAnswer, HomeItem } from "../contract";
+import type { CardAnswer, HomeItem } from "./contract";
 
 // ---------------------------------------------------------------------------
 // Greeting and summary
@@ -48,7 +48,6 @@ export function clip(text: string, max: number): string {
 }
 
 export interface SummaryInput {
-  inboxAvailable: boolean;
   open: readonly Pick<HomeItem, "kind" | "projectName" | "readAt">[];
   snoozedCount: number;
   /** Threads that run now. */
@@ -102,23 +101,18 @@ function projectPhrase(open: SummaryInput["open"]): string | null {
 }
 
 /** The two summary lines and the small hint under them. Deterministic. */
-export function summarize({ inboxAvailable, open, snoozedCount, runningCount }: SummaryInput): Summary {
+export function summarize({ open, snoozedCount, runningCount }: SummaryInput): Summary {
   const runningPart =
     runningCount > 0
       ? `${runningCount} running ${plural(runningCount, "thread", "threads")}`
       : null;
 
-  const checked = inboxAvailable
-    ? `I checked your inbox${runningPart ? ` and ${runningPart}` : ""}.`
-    : `I could not reach your inbox${runningPart ? `, but I see ${runningPart}` : ""}.`;
+  const checked = `I checked your inbox${runningPart ? ` and ${runningPart}` : ""}.`;
 
   let ready: string;
-  if (!inboxAvailable) ready = "Your open items show here once the Inbox runs.";
-  else if (open.length === 0) ready = "Nothing waits on you right now.";
+  if (open.length === 0) ready = "Nothing waits on you right now.";
   else if (open.length === 1) ready = "One thing is ready for your review.";
   else ready = `${countWord(open.length)} things are ready for your review.`;
-
-  if (!inboxAvailable) return { checked, ready, hint: null };
 
   const sentences: string[] = [];
   if (open.length > 0) {
@@ -317,6 +311,17 @@ export function askedTitle(at: number): string {
 export interface SnoozeChoice {
   label: string;
   until: number;
+}
+
+/** "14:00" today, "Mon 09:00" within the week, else "Dec 24 09:00". */
+export function wakeLabel(until: number, now: number): string {
+  const date = new Date(until);
+  const time = date.toLocaleTimeString(DATE_LOCALE, { hour: "2-digit", minute: "2-digit" });
+  if (new Date(now).toDateString() === date.toDateString()) return time;
+  if (until - now < 6 * 24 * 60 * 60 * 1000) {
+    return `${date.toLocaleDateString(DATE_LOCALE, { weekday: "short" })} ${time}`;
+  }
+  return `${date.toLocaleDateString(DATE_LOCALE, { month: "short", day: "numeric" })} ${time}`;
 }
 
 /** Later today (+3h), tomorrow 09:00, and next Monday 09:00, local time. */

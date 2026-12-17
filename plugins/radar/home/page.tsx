@@ -1,25 +1,27 @@
-// bb-plugin-home — the frontend bundle.
+// bb-plugin-radar — the Home page.
 //
-// One "Home" destination in the navigation rail. The page has two columns
-// that collapse to one on a narrow pane:
+// One "Home" destination in the navigation rail. It took the place of the
+// global Inbox page. The page has two columns that collapse to one on a
+// narrow pane:
 //   - left: a greeting, a short summary, a checklist of open items (and the
-//     ones closed today, struck through), and the threads that are moving;
-//   - right: one actionable card per open Inbox item.
+//     ones closed today, struck through), the threads that are moving, and
+//     whether detection reads final replies;
+//   - right: one actionable card per open item, then the snoozed items.
 // A new-thread composer floats at the bottom of the page. A "Chat" tab in
-// bb's side panel shows a card's thread beside the page.
+// bb's side panel shows a card's thread beside the page. Each card opens its
+// thread inbox (app.tsx) for the actions a card has no room for.
 //
-// Keyboard (as on the Inbox page): j/k or the arrow keys move the active
-// card, e dismisses it, r opens the reply box, p opens its chat in the side
-// panel, o opens the full thread, and Escape closes a box or clears the
-// active card.
+// Keyboard: j/k or the arrow keys move the active card, e dismisses it, r
+// opens the reply box, p opens its chat in the side panel, o opens the full
+// thread, and Escape closes a box or clears the active card.
 //
-// The page talks to server.ts only (which proxies the Inbox plugin), and
-// imports the contract's types only.
+// The page talks to server.ts through the home_* RPC methods, and imports
+// the contract's types only.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
 import {
   ThreadChat,
-  definePluginApp,
+  type definePluginApp,
   experimental_NewThreadComposer as NewThreadComposer,
   experimental_ThreadStatusGlyph as ThreadStatusGlyph,
   experimental_showErrorToast,
@@ -34,7 +36,7 @@ import {
   type PluginNavPanelProps,
   type PluginSidebarThread,
 } from "@get-bb/plugin-sdk/app";
-import type { HomeItem } from "./contract";
+import type { HomeItem, Overview } from "./contract";
 import {
   DATE_LOCALE,
   KIND_LABELS,
@@ -56,15 +58,17 @@ import {
   type AnswerInput,
   type CardAction,
   type KnownKind,
-} from "./lib/home";
+  wakeLabel,
+} from "./lib";
 import {
   markReadLocally,
   removeOpenItem,
+  removeSnoozedItem,
   requestRefresh,
   useHome,
   useNow,
   type HomeRpc,
-} from "./hooks/use-home";
+} from "./use-home";
 import {
   ApproveGlyph,
   ArrowUpRightGlyph,
@@ -78,13 +82,15 @@ import {
   PanelRightGlyph,
   ReplyGlyph,
   SplitGlyph,
-  UnpluggedGlyph,
   XGlyph,
-} from "./components/ui/glyphs";
-import { cn } from "./lib/utils";
+} from "./glyphs";
+import { TrayGlyph } from "../components/ui/glyphs";
+import { cn } from "../lib/utils";
 
 const PANEL_ID = "home";
-const PANEL_PATH = "home";
+export const HOME_PANEL_PATH = "home";
+/** The per-thread inbox page in app.tsx: one thread's items, with every action. */
+const THREAD_INBOX_PATH = "thread";
 /** Open items the checklist shows before "Show all". */
 const CHECKLIST_LIMIT = 7;
 /** Moving threads shown before "+N more". */
@@ -721,6 +727,7 @@ interface CardControls {
   closeBox: () => void;
   openThread: (item: HomeItem) => void;
   openSideChat: (item: HomeItem) => void;
+  openThreadInbox: (item: HomeItem) => void;
 }
 
 function ItemCard({
@@ -903,6 +910,14 @@ function ItemCard({
               <PanelRightGlyph className="size-3.5" />
             </ToolButton>
             <ToolButton
+              label="Thread inbox"
+              title="Thread inbox: every item of this thread, with all actions"
+              disabled={busy}
+              onClick={() => controls.openThreadInbox(item)}
+            >
+              <TrayGlyph className="size-3.5" />
+            </ToolButton>
+            <ToolButton
               label="Open chat"
               title="Open chat (o)"
               disabled={busy}
@@ -951,21 +966,7 @@ function ItemCard({
   );
 }
 
-function EmptyCards({ inboxAvailable, notice }: { inboxAvailable: boolean; notice: string | null }) {
-  if (!inboxAvailable) {
-    return (
-      <div
-        className="rounded-xl border border-dashed border-border px-6 py-10 text-center"
-        data-testid="home-inbox-unavailable"
-      >
-        <UnpluggedGlyph className="mx-auto size-6 text-muted-foreground" />
-        <p className="mt-3 text-[15px] font-medium text-foreground">Inbox not connected</p>
-        <p className="mx-auto mt-1 max-w-sm text-sm leading-relaxed text-muted-foreground">
-          {notice ?? "Home reads its cards from the Inbox plugin."}
-        </p>
-      </div>
-    );
-  }
+function EmptyCards() {
   return (
     <div
       className="rounded-xl border border-dashed border-border px-6 py-10 text-center"
@@ -977,6 +978,105 @@ function EmptyCards({ inboxAvailable, notice }: { inboxAvailable: boolean; notic
         New asks from your threads show here as cards.
       </p>
     </div>
+  );
+}
+
+/**
+ * The snoozed items, under the cards: collapsed to one quiet line until the
+ * user opens it. Each row says when it wakes, and can wake it now.
+ */
+function SnoozedGroup({
+  items,
+  now,
+  busyIds,
+  onWake,
+  onOpen,
+}: {
+  items: readonly HomeItem[];
+  now: number;
+  busyIds: ReadonlySet<string>;
+  onWake: (item: HomeItem) => void;
+  onOpen: (item: HomeItem) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  if (items.length === 0) return null;
+  return (
+    <section className="pt-2" data-testid="home-snoozed">
+      <button
+        type="button"
+        onClick={() => setOpen((value) => !value)}
+        aria-expanded={open}
+        className="inline-flex items-center gap-1.5 rounded-md px-1 py-0.5 text-sm text-muted-foreground transition-colors duration-150 hover:text-foreground hover:duration-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+      >
+        <ChevronDownGlyph className={cn("size-3.5 transition-transform", !open && "-rotate-90")} />
+        <BellGlyph className="size-3.5" />
+        Snoozed ({items.length})
+      </button>
+      {open && (
+        <ul className="mt-2 divide-y divide-border rounded-xl border border-border" aria-label="Snoozed items">
+          {items.map((item) => {
+            const busy = busyIds.has(item.id);
+            const crumbs = breadcrumb(item);
+            return (
+              <li
+                key={item.id}
+                className={cn("flex items-center gap-3 py-2.5 pl-4 pr-2", busy && "opacity-70")}
+                data-testid="home-snoozed-item"
+                aria-busy={busy}
+              >
+                <KindChip kind={kindOf(item)} className="size-7" />
+                <button
+                  type="button"
+                  onClick={() => onOpen(item)}
+                  title="Thread inbox"
+                  className="min-w-0 flex-1 rounded-md text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                >
+                  <span className="block truncate text-sm text-foreground">{item.question}</span>
+                  {crumbs.length > 0 && (
+                    <span className="block truncate text-xs text-muted-foreground">
+                      {crumbs.join(" › ")}
+                    </span>
+                  )}
+                </button>
+                {item.snoozedUntil !== null && (
+                  <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                    wakes {wakeLabel(item.snoozedUntil, now)}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => onWake(item)}
+                  className="h-7 shrink-0 rounded-md px-2.5 text-xs text-foreground transition-colors duration-150 hover:bg-state-hover hover:duration-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
+                >
+                  Wake now
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+/** Whether final replies are read for asks, as one quiet status line. */
+function DetectionLine({ detection }: { detection: Overview["detection"] }) {
+  return (
+    <p className="flex items-start gap-2 text-xs text-muted-foreground" data-testid="home-detection">
+      <span
+        aria-hidden
+        className={cn(
+          "mt-[5px] size-1.5 shrink-0 rounded-full",
+          detection.enabled ? "bg-success" : "bg-muted-foreground/40",
+        )}
+      />
+      <span>
+        {detection.enabled
+          ? `Final replies are scanned for asks (${detection.model}).`
+          : `Final replies are not scanned for asks: ${detection.reason ?? "not configured"}.`}
+      </span>
+    </p>
   );
 }
 
@@ -1140,6 +1240,25 @@ function HomePage(_props: PluginNavPanelProps) {
     navigate.toThread(item.threadId, seq != null && seq >= 0 ? { messageSeq: seq } : undefined);
   };
 
+  const openThreadInbox = (item: HomeItem) => {
+    markRead(item);
+    navigate.toPluginPanel(THREAD_INBOX_PATH, { subPath: item.threadId });
+  };
+
+  const wake = async (item: HomeItem) => {
+    setBusy(item.id, true);
+    try {
+      await rpc.call("home_unsnooze", { id: item.id });
+    } catch (error) {
+      experimental_showErrorToast({ error, fallbackMessage: "Could not wake it" });
+      setBusy(item.id, false);
+      return;
+    }
+    setBusy(item.id, false);
+    removeSnoozedItem(item.id);
+    requestRefresh(rpc);
+  };
+
   const openInPanel = (threadId: string, title: string) => {
     const accepted = panel.openTab({ tab: CHAT_TAB, params: { threadId }, title });
     if (!accepted) {
@@ -1161,6 +1280,7 @@ function HomePage(_props: PluginNavPanelProps) {
       markRead(item);
       openInPanel(item.threadId, item.threadTitle ?? item.question);
     },
+    openThreadInbox,
   };
 
   // The document listener reads the latest render through this ref.
@@ -1225,9 +1345,7 @@ function HomePage(_props: PluginNavPanelProps) {
     return () => document.removeEventListener("keydown", onKey);
   }, []);
 
-  const inboxAvailable = overview?.inboxAvailable ?? true;
   const summary = summarize({
-    inboxAvailable: overview ? overview.inboxAvailable : true,
     open,
     snoozedCount: overview?.snoozedCount ?? 0,
     runningCount: moving.length,
@@ -1273,6 +1391,7 @@ function HomePage(_props: PluginNavPanelProps) {
               status={threadStatus}
               onSideChat={openInPanel}
             />
+            {overview && <DetectionLine detection={overview.detection} />}
           </div>
           <div
             className={cn(COLUMN, "space-y-6")}
@@ -1282,7 +1401,7 @@ function HomePage(_props: PluginNavPanelProps) {
             {!overview ? (
               <CardSkeletons />
             ) : open.length === 0 ? (
-              <EmptyCards inboxAvailable={inboxAvailable} notice={overview.notice} />
+              <EmptyCards />
             ) : (
               open.map((item) => (
                 <ItemCard
@@ -1298,12 +1417,14 @@ function HomePage(_props: PluginNavPanelProps) {
                 />
               ))
             )}
-            {overview && overview.skippedCount > 0 && (
-              <p className="text-xs text-muted-foreground">
-                {overview.skippedCount} Inbox{" "}
-                {overview.skippedCount === 1 ? "item has" : "items have"} a shape Home cannot show.
-                Open the Inbox to see {overview.skippedCount === 1 ? "it" : "them"}.
-              </p>
+            {overview && (
+              <SnoozedGroup
+                items={overview.snoozed}
+                now={now}
+                busyIds={busyIds}
+                onWake={(item) => void wake(item)}
+                onOpen={openThreadInbox}
+              />
             )}
           </div>
         </div>
@@ -1342,7 +1463,7 @@ function ChatTab({ params }: { params: unknown }) {
 /** The rail badge: open items; the warning tone while one is unread. */
 export function useHomeBadge(): ExperimentalBadge | null {
   const { overview } = useHome();
-  if (!overview || !overview.inboxAvailable || overview.open.length === 0) return null;
+  if (!overview || overview.open.length === 0) return null;
   const count = overview.open.length;
   return {
     count,
@@ -1351,12 +1472,15 @@ export function useHomeBadge(): ExperimentalBadge | null {
   };
 }
 
-export default definePluginApp((app) => {
+type PluginAppBuilder = Parameters<Parameters<typeof definePluginApp>[0]>[0];
+
+/** Register the Home page and its "Chat" side-panel tab. app.tsx calls this. */
+export function registerHome(app: PluginAppBuilder): void {
   app.slots.navPanel({
     id: PANEL_ID,
     title: "Home",
     icon: "Home",
-    path: PANEL_PATH,
+    path: HOME_PANEL_PATH,
     component: HomePage,
     experimental_useBadge: useHomeBadge,
   });
@@ -1372,4 +1496,4 @@ export default definePluginApp((app) => {
     layout: "flush",
     component: ChatTab,
   });
-});
+}

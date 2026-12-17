@@ -1,19 +1,16 @@
-// bb-plugin-inbox — the frontend bundle.
+// bb-plugin-radar — the frontend bundle.
 //
-// One "Inbox" destination in the navigation rail:
-//   - a badge with the number of open items (warning tone while one is unread);
-//   - a sidebar with the item list: unread first, then newest ask first, and a
-//     collapsed "Snoozed (N)" group at the bottom;
-//   - a page that shows one item (its id is the subPath) with the actions that
-//     answer, finish, snooze, dismiss, or hand it on.
-// And one thread view, out of the rail:
+// Home (home/page.tsx) is the one destination in the navigation rail. It is
+// the global inbox: every open item as a card, with a badge.
+// This file adds the thread view, out of the rail:
 //   - an "Inbox (N)" button in the thread header while the thread has open or
 //     snoozed items;
 //   - a hidden page (`thread/<threadId>`) with every item of that thread as a
-//     card with the same actions, its resolved items, and a follow-up composer.
-// They share one store (hooks/use-inbox.ts); the thread page also loads its
-// thread's closed items. This file talks to the
-// server only through the RPC contract, and imports its types only.
+//     card with all actions, its resolved items, and a follow-up composer;
+//   - an overlay that opens Home when `bb inbox open` asks for the inbox.
+// The thread view uses one store (hooks/use-inbox.ts); the thread page also
+// loads its thread's closed items. This file talks to the server only through
+// the RPC contract, and imports its types only.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ClipboardEvent, DragEvent, ReactNode } from "react";
 import {
@@ -22,7 +19,6 @@ import {
   definePluginApp,
   experimental_FollowUpComposer as FollowUpComposer,
   experimental_threadDisplayTitle,
-  experimental_useSidebarThreadSplit,
   experimental_useThread,
   useBbNavigate,
   useRealtime,
@@ -33,16 +29,13 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import type { CardDecision, CloseReason, Item, ItemKind } from "./contract";
 import { OPEN_INBOX } from "./navigation";
+import { HOME_PANEL_PATH, registerHome } from "./home/page";
 import {
   KIND_LABELS,
-  SOURCE_LABELS,
-  SOURCE_PHRASES,
-  badgeFor,
   canAcceptRecommendation,
   cardAnswers,
   countsByThread,
   errorText,
-  groupItems,
   groupThreadItems,
   isSnoozed,
   isUnread,
@@ -52,14 +45,12 @@ import {
   recommendationText,
   relativeAge,
   threadButtonText,
-  threadLine,
   tomorrowMorning,
   wakeLabel,
   type DecisionPick,
   type ThreadCounts,
 } from "./lib/inbox";
 import {
-  upsertItem,
   useInbox,
   useNow,
   useThreadInbox,
@@ -81,11 +72,8 @@ import {
   ThumbGlyph,
   TrayGlyph,
 } from "./components/ui/glyphs";
-import { useIsCompactViewport } from "./components/ui/hooks/use-compact-viewport";
 import { cn } from "./lib/utils";
 
-const PANEL_ID = "inbox";
-const PANEL_PATH = "inbox";
 /** The thread page: one thread's items; its id is the subPath. */
 const THREAD_PANEL_ID = "thread-inbox";
 const THREAD_PANEL_PATH = "thread";
@@ -101,25 +89,6 @@ function selectedIdFrom(subPath: string): string | null {
   } catch {
     return null;
   }
-}
-
-function isEditable(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  return (
-    target.isContentEditable ||
-    target.tagName === "INPUT" ||
-    target.tagName === "TEXTAREA" ||
-    target.tagName === "SELECT"
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Badge
-
-function useInboxBadge() {
-  const { items } = useInbox();
-  const now = useNow();
-  return badgeFor(items, now);
 }
 
 // ---------------------------------------------------------------------------
@@ -161,210 +130,6 @@ function Kbd({ children }: { children: ReactNode }) {
   );
 }
 
-function UnreadDot({ unread }: { unread: boolean }) {
-  return (
-    <span
-      aria-hidden
-      className={cn(
-        "mt-[7px] size-1.5 shrink-0 rounded-full",
-        unread ? "bg-primary" : "bg-transparent",
-      )}
-    />
-  );
-}
-
-function ItemRow({
-  item,
-  selected,
-  now,
-  onSelect,
-}: {
-  item: Item;
-  selected: boolean;
-  now: number;
-  onSelect: (item: Item) => void;
-}) {
-  const unread = isUnread(item);
-  const snoozed = isSnoozed(item, now);
-  return (
-    <li>
-      <button
-        type="button"
-        data-item-id={item.id}
-        aria-current={selected ? "page" : undefined}
-        aria-label={`${unread ? "Unread. " : ""}${KIND_LABELS[item.kind]}: ${item.question}`}
-        onClick={() => onSelect(item)}
-        className={cn(
-          "flex w-full gap-2 rounded-md px-2 py-2 text-left transition-colors duration-150",
-          "hover:bg-state-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-          selected && "bg-state-active hover:bg-state-active",
-        )}
-      >
-        <UnreadDot unread={unread} />
-        <span className="min-w-0 flex-1 space-y-0.5">
-          <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-            <KindTag kind={item.kind} />
-            {snoozed && item.snoozedUntil !== null && (
-              <span className="truncate">
-                until {wakeLabel(item.snoozedUntil, now)}
-              </span>
-            )}
-            <span className="flex-1" />
-            {item.askCount > 1 && (
-              <span
-                className="tabular-nums"
-                title={`Asked ${item.askCount} times`}
-              >
-                ×{item.askCount}
-              </span>
-            )}
-            <span className="tabular-nums">
-              {relativeAge(item.lastAskedAt, now)}
-            </span>
-          </span>
-          <span
-            className={cn(
-              "line-clamp-2 text-[13px] leading-snug break-words",
-              unread ? "font-medium text-foreground" : "text-foreground/85",
-            )}
-          >
-            {item.question}
-          </span>
-          <span className="flex items-center gap-2 text-[11px] text-muted-foreground">
-            <span className="min-w-0 flex-1 truncate">{threadLine(item)}</span>
-            <span className="shrink-0 opacity-70">
-              {SOURCE_LABELS[item.source]}
-            </span>
-          </span>
-        </span>
-      </button>
-    </li>
-  );
-}
-
-/** The list the sidebar shows, and the page shows on a phone. */
-function ItemList({ selectedId }: { selectedId: string | null }) {
-  const { items, loaded, error } = useInbox();
-  const now = useNow();
-  const navigate = useBbNavigate();
-  const { open, snoozed } = groupItems(items, now);
-  const selectedIsSnoozed = snoozed.some((item) => item.id === selectedId);
-  const [showSnoozed, setShowSnoozed] = useState(selectedIsSnoozed);
-  const listRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (selectedIsSnoozed) setShowSnoozed(true);
-  }, [selectedIsSnoozed]);
-
-  // When j/k moves the selection while a row has focus, focus follows it.
-  useEffect(() => {
-    const root = listRef.current;
-    if (!root || !selectedId) return;
-    if (!root.contains(document.activeElement)) return;
-    const row = root.querySelector<HTMLElement>(
-      `[data-item-id="${CSS.escape(selectedId)}"]`,
-    );
-    row?.focus();
-  }, [selectedId]);
-
-  const select = (item: Item) =>
-    navigate.toPluginPanel(PANEL_PATH, { subPath: item.id });
-
-  return (
-    <div ref={listRef} className="flex flex-col gap-1">
-      {error && (
-        <p role="alert" className="px-2 py-1 text-xs text-destructive">
-          {error}
-        </p>
-      )}
-      {!loaded && (
-        <p className="px-2 py-3 text-xs text-muted-foreground">Loading…</p>
-      )}
-      {loaded && !error && open.length === 0 && (
-        <p className="flex items-center gap-2 px-2 py-2 text-[13px] text-muted-foreground">
-          <CheckGlyph className="size-3.5 text-success" strokeWidth={2.5} />
-          All clear
-        </p>
-      )}
-      {open.length > 0 && (
-        <ul aria-label="Waiting" className="flex flex-col gap-px">
-          {open.map((item) => (
-            <ItemRow
-              key={item.id}
-              item={item}
-              now={now}
-              selected={item.id === selectedId}
-              onSelect={select}
-            />
-          ))}
-        </ul>
-      )}
-      {snoozed.length > 0 && (
-        <div className="mt-2 border-t border-border pt-2">
-          <button
-            type="button"
-            aria-expanded={showSnoozed}
-            onClick={() => setShowSnoozed((value) => !value)}
-            className="flex w-full items-center gap-1 rounded-md px-2 py-1 text-left text-xs font-medium text-muted-foreground hover:bg-state-hover hover:text-foreground"
-          >
-            <Icon
-              name={showSnoozed ? "ChevronDown" : "ChevronRight"}
-              className="size-3.5"
-              aria-hidden
-            />
-            Snoozed ({snoozed.length})
-          </button>
-          {showSnoozed && (
-            <ul aria-label="Snoozed" className="mt-1 flex flex-col gap-px">
-              {snoozed.map((item) => (
-                <ItemRow
-                  key={item.id}
-                  item={item}
-                  now={now}
-                  selected={item.id === selectedId}
-                  onSelect={select}
-                />
-              ))}
-            </ul>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function InboxSidebar({ subPath }: PluginNavPanelProps) {
-  return (
-    <nav aria-label="Inbox items" className="h-full overflow-y-auto p-2">
-      <ItemList selectedId={selectedIdFrom(subPath)} />
-    </nav>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Page
-
-/** Whether final replies are read for asks, as one quiet status line. */
-function DetectionStatus() {
-  const { detection } = useInbox();
-  if (!detection) return null;
-  return (
-    <p className="flex items-start justify-center gap-2 text-xs text-muted-foreground">
-      <span
-        aria-hidden
-        className={cn(
-          "mt-[5px] size-1.5 shrink-0 rounded-full",
-          detection.enabled ? "bg-success" : "bg-muted-foreground/40",
-        )}
-      />
-      <span className="text-balance">
-        {detection.enabled
-          ? `Final replies are scanned for asks (${detection.model}).`
-          : `Final replies are not scanned for asks: ${detection.reason ?? "not configured"}`}
-      </span>
-    </p>
-  );
-}
 
 /**
  * The confirmation after an action. It floats over the bottom of the page,
@@ -398,86 +163,6 @@ function TrayEmblem({ cleared }: { cleared: boolean }) {
         <span className="absolute -right-2 -bottom-2 grid size-6 place-items-center rounded-full bg-success text-background ring-4 ring-background motion-safe:animate-in motion-safe:zoom-in-50 motion-safe:fade-in motion-safe:duration-500 motion-safe:ease-out">
           <CheckGlyph className="size-3.5" strokeWidth={3} />
         </span>
-      )}
-    </div>
-  );
-}
-
-function InboxHome() {
-  const { items, loaded, error } = useInbox();
-  const now = useNow();
-  const compact = useIsCompactViewport();
-  const navigate = useBbNavigate();
-  const { open, snoozed } = groupItems(items, now);
-  const unread = open.filter(isUnread).length;
-  const nextWake = snoozed[0]?.snoozedUntil ?? null;
-  // A phone has no sidebar: the page shows the list while it has rows,
-  // and shows it on a load error, which only the list displays.
-  const showList =
-    compact && (open.length > 0 || snoozed.length > 0 || error !== null);
-
-  return (
-    <div className="flex h-full flex-col overflow-y-auto p-4 md:p-6">
-      {showList ? (
-        <div className="mx-auto w-full max-w-2xl flex-1 pt-2">
-          <ItemList selectedId={null} />
-        </div>
-      ) : (
-        <div className="flex flex-1 flex-col items-center justify-center px-2 py-12 text-center">
-          {!loaded ? (
-            <p className="text-sm text-muted-foreground">Loading…</p>
-          ) : open.length === 0 ? (
-            <>
-              <TrayEmblem cleared />
-              <h1 className="mt-7 text-xl font-semibold tracking-[-0.02em] text-foreground">
-                Nothing waits on you.
-              </h1>
-              <p className="mt-2 max-w-sm text-sm leading-relaxed text-balance text-muted-foreground">
-                When a thread needs a decision, an approval, or a task only
-                you can do, it lands here.
-              </p>
-              {snoozed.length > 0 && nextWake !== null && (
-                <p className="mt-4 text-xs text-muted-foreground tabular-nums">
-                  {snoozed.length} snoozed · the next one is back{" "}
-                  {wakeLabel(nextWake, now)}
-                </p>
-              )}
-            </>
-          ) : (
-            <>
-              <TrayEmblem cleared={false} />
-              <h1 className="mt-7 text-xl font-semibold tracking-[-0.02em] text-foreground tabular-nums">
-                {open.length} waiting
-                {unread > 0 && (
-                  <span className="font-normal text-muted-foreground">
-                    {" "}
-                    · {unread} unread
-                  </span>
-                )}
-              </h1>
-              <Button
-                className="mt-5"
-                onClick={() =>
-                  navigate.toPluginPanel(PANEL_PATH, {
-                    subPath: open[0]!.id,
-                  })
-                }
-              >
-                Open the first
-              </Button>
-              <p className="mt-4 flex items-center gap-1.5 text-xs text-muted-foreground">
-                <Kbd>J</Kbd>
-                <Kbd>K</Kbd>
-                move through the list
-              </p>
-            </>
-          )}
-        </div>
-      )}
-      {loaded && (
-        <div className="shrink-0 pt-6 pb-2">
-          <DetectionStatus />
-        </div>
       )}
     </div>
   );
@@ -745,58 +430,6 @@ function OptionButton({
         />
       </button>
     </li>
-  );
-}
-
-/**
- * The source thread chip: open the thread in place, or beside the inbox in a
- * split. Both open at the item's source message when it is known.
- */
-function ThreadLinks({ item }: { item: Item }) {
-  const navigate = useBbNavigate();
-  // False on compact viewports, with splits off, and for unknown threads.
-  const { isAvailable: canSplit } = experimental_useSidebarThreadSplit(item.threadId);
-  const line = threadLine(item);
-  const open = (split: boolean) =>
-    navigate.toThread(item.threadId, {
-      ...(split ? { split: true } : {}),
-      ...(item.messageSeq !== null && item.messageSeq >= 0 ? { messageSeq: item.messageSeq } : {}),
-    });
-  const part =
-    "inline-flex items-center py-1 text-xs text-foreground transition-colors duration-150 hover:bg-state-hover focus-visible:relative focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
-
-  return (
-    <div className="-my-1 inline-flex min-w-0 max-w-full items-stretch rounded-md border border-border">
-      <button
-        type="button"
-        onClick={() => open(false)}
-        title="Open thread"
-        aria-label={`Open thread: ${line}`}
-        className={`group min-w-0 gap-1 px-2 ${canSplit ? "rounded-l-[5px]" : "rounded-[5px]"} ${part}`}
-      >
-        <span className="min-w-0 truncate">{line}</span>
-        <Icon
-          name="ArrowUpRight"
-          className="size-3 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground"
-          aria-hidden
-        />
-      </button>
-      {canSplit && (
-        <button
-          type="button"
-          onClick={() => open(true)}
-          title="Open in split"
-          aria-label={`Open thread in split: ${line}`}
-          className={`group shrink-0 rounded-r-[5px] border-l border-border px-1.5 ${part}`}
-        >
-          <Icon
-            name="Columns2"
-            className="size-3.5 text-muted-foreground transition-colors group-hover:text-foreground"
-            aria-hidden
-          />
-        </button>
-      )}
-    </div>
   );
 }
 
@@ -1252,25 +885,6 @@ function SnoozeMenu({
 }
 
 /**
- * The item page the user last clicked or focused. With two inbox pages in a
- * split, a key pressed outside both goes to this one.
- */
-let activePane: HTMLElement | null = null;
-
-function markActivePane(event: { currentTarget: HTMLElement }) {
-  activePane = event.currentTarget;
-}
-
-/** True when a key on `target` is for this item page and no other. */
-function ownsKey(pane: HTMLElement, target: EventTarget | null): boolean {
-  if (target instanceof Node && pane.contains(target)) return true;
-  if (target instanceof Element && target.closest("[data-inbox-pane]")) {
-    return false;
-  }
-  return !activePane?.isConnected || activePane === pane;
-}
-
-/**
  * The actions beside an item's title: Snooze or Unsnooze, Hand to parent,
  * Reject (opens the reason box), and Dismiss. The parent places the snooze
  * menu: this row is `relative`.
@@ -1510,291 +1124,6 @@ function JumpToMessage({ item }: { item: Item & { messageSeq: number } }) {
       Jump to message
       <Icon name="ArrowUpRight" className="size-3" aria-hidden />
     </button>
-  );
-}
-
-/** The item ids in list order: open first, then snoozed. */
-function listOrder(items: readonly Item[], now: number): string[] {
-  const { open, snoozed } = groupItems(items, now);
-  return [...open, ...snoozed].map((item) => item.id);
-}
-
-function ItemView({
-  id,
-  onFlash,
-}: {
-  id: string;
-  onFlash: (text: string) => void;
-}) {
-  const { items, loaded, rpc } = useInbox();
-  const now = useNow();
-  const navigate = useBbNavigate();
-  const listed = items.find((item) => item.id === id) ?? null;
-  const [fetched, setFetched] = useState<Item | null>(null);
-  const [missing, setMissing] = useState(false);
-  const marked = useRef<string | null>(null);
-  const item = listed ?? (fetched?.id === id ? fetched : null);
-
-  // An item not in the list is closed or gone: fetch it once to show why.
-  useEffect(() => {
-    if (!loaded || listed || fetched?.id === id) return;
-    let live = true;
-    setMissing(false);
-    rpc.call("items_get", { id }).then(
-      (result) => live && setFetched(result),
-      () => live && setMissing(true),
-    );
-    return () => {
-      live = false;
-    };
-  }, [id, loaded, listed, fetched?.id, rpc]);
-
-  // Opening an unread item marks it read, once.
-  useEffect(() => {
-    if (!listed || listed.readAt !== null || marked.current === id) return;
-    marked.current = id;
-    rpc.call("items_mark_read", { id }).then(upsertItem, () => {
-      // Not fatal: the item stays unread and the next open tries again.
-      marked.current = null;
-    });
-  }, [id, listed, rpc]);
-
-  // The open list as it was when the action started, so the next item
-  // is the neighbour the user saw.
-  const { run, busy, failure, setFailure } = useItemRun(onFlash, (updated) => {
-    const openIds = groupItems(items, Date.now()).open.map((other) => other.id);
-    upsertItem(updated);
-    // Keep showing the closed item until the next one opens.
-    if (updated.status === "closed") setFetched(updated);
-    if (updated.status === "open") return;
-    // Go on to the next open item, or back to the empty state.
-    const index = openIds.indexOf(id);
-    const next =
-      index >= 0 ? (openIds[index + 1] ?? openIds[index - 1]) : openIds[0];
-    navigate.toPluginPanel(PANEL_PATH, { subPath: next ?? "" });
-  });
-
-  const [rejecting, setRejecting] = useState(false);
-  useEffect(() => {
-    setFailure(null);
-    setRejecting(false);
-  }, [id, setFailure]);
-
-  const dismiss = () => {
-    if (!item || busy || item.status === "closed") return;
-    void dismissItem(item, run, rpc);
-  };
-  const dismissRef = useRef(dismiss);
-  dismissRef.current = dismiss;
-
-  // e dismisses the open item, as "archive" does in a mail app.
-  const paneRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (
-        event.defaultPrevented ||
-        event.metaKey ||
-        event.ctrlKey ||
-        event.altKey ||
-        event.shiftKey
-      ) {
-        return;
-      }
-      if (event.key !== "e" || event.repeat) return;
-      if (isEditable(event.target)) return;
-      const pane = paneRef.current;
-      if (!pane || !ownsKey(pane, event.target)) return;
-      // An open menu (Snooze) takes the keys, not the page.
-      if (pane.querySelector('[role="menu"]')) return;
-      event.preventDefault();
-      dismissRef.current();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, []);
-
-  if (!item) {
-    return (
-      <div className="h-full overflow-y-auto p-4 md:p-5">
-        <div className="mx-auto w-full max-w-2xl space-y-3 py-10 text-center">
-          <p className="text-sm text-muted-foreground">
-            {missing ? "This item is gone." : "Loading…"}
-          </p>
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => navigate.toPluginPanel(PANEL_PATH, { subPath: "" })}
-          >
-            Back to the inbox
-          </Button>
-        </div>
-      </div>
-    );
-  }
-
-  const closed = item.status === "closed";
-  const snoozed = isSnoozed(item, now);
-  const multi = item.source === "card" && (item.card?.decisions.length ?? 0) > 1;
-
-  return (
-    <div
-      ref={paneRef}
-      data-inbox-pane=""
-      onPointerDown={markActivePane}
-      onFocus={markActivePane}
-      className="h-full overflow-y-auto px-4 py-5 md:px-8 md:py-8"
-    >
-      <article className="mx-auto w-full max-w-2xl" aria-busy={busy}>
-        <header>
-          {/* One line from md up: a long thread title truncates, so the
-              actions keep their place from item to item. */}
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-2 md:flex-nowrap">
-            <div className="flex min-w-0 flex-1 items-center gap-3">
-              <span className="shrink-0">
-                <KindTag kind={item.kind} large />
-              </span>
-              <ThreadLinks item={item} />
-            </div>
-            {!closed && (
-              <ItemActions
-                item={item}
-                snoozed={snoozed}
-                busy={busy}
-                run={run}
-                rpc={rpc}
-                rejecting={rejecting}
-                onToggleReject={() => setRejecting((open) => !open)}
-                dismissKey
-              />
-            )}
-          </div>
-          {failure?.place === "header" && (
-            <p role="alert" className="mt-3 text-sm text-destructive">
-              {failure.text}
-            </p>
-          )}
-          {rejecting && !closed && (
-            <RejectBox
-              item={item}
-              busy={busy}
-              run={run}
-              rpc={rpc}
-              onCancel={() => setRejecting(false)}
-            />
-          )}
-          <h1 className="mt-4 text-[22px] leading-[1.3] font-semibold tracking-[-0.02em] text-balance text-foreground break-words">
-            {item.question}
-          </h1>
-          <p className="mt-2 flex flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground">
-            <span>{SOURCE_PHRASES[item.source]}</span>
-            <span aria-hidden>·</span>
-            <time
-              dateTime={new Date(item.lastAskedAt).toISOString()}
-              title={new Date(item.lastAskedAt).toLocaleString()}
-              className="tabular-nums"
-            >
-              {relativeAge(item.lastAskedAt, now)} ago
-            </time>
-            {item.askCount > 1 && (
-              <>
-                <span aria-hidden>·</span>
-                <span className="tabular-nums">asked {item.askCount} times</span>
-              </>
-            )}
-            {snoozed && item.snoozedUntil !== null && (
-              <>
-                <span aria-hidden>·</span>
-                <span className="inline-flex items-center gap-1">
-                  <Icon name="Clock" className="size-3" aria-hidden />
-                  snoozed until {wakeLabel(item.snoozedUntil, now)}
-                </span>
-              </>
-            )}
-          </p>
-        </header>
-
-        {closed && (
-          <p className="mt-6 flex items-start gap-2 rounded-lg bg-surface-recessed px-3.5 py-3 text-sm text-foreground">
-            <CircleCheckGlyph className="mt-px size-4 shrink-0 text-success" />
-            <span className="min-w-0 break-words">{closeLine(item)}</span>
-          </p>
-        )}
-
-        {item.context && !multi && (
-          <Markdown
-            content={item.context}
-            className="mt-6 max-w-[66ch] text-sm leading-relaxed text-foreground/90"
-          />
-        )}
-
-        {item.excerpt && <SourceExcerpt text={item.excerpt} />}
-
-        <AnswerPanel
-          item={item}
-          busy={busy}
-          run={run}
-          rpc={rpc}
-          className={cn(
-            "overflow-hidden rounded-xl border border-border",
-            closed ? "mt-6" : "mt-7",
-          )}
-        />
-
-        {failure?.place === "answer" && (
-          <p role="alert" className="mt-3 text-sm text-destructive">
-            {failure.text}
-          </p>
-        )}
-      </article>
-    </div>
-  );
-}
-
-function InboxPage({ subPath }: PluginNavPanelProps) {
-  const selectedId = selectedIdFrom(subPath);
-  const { items } = useInbox();
-  const now = useNow();
-  const navigate = useBbNavigate();
-  const { flash, showFlash } = useFlash();
-
-  // j / k move through the list from anywhere on the page or the sidebar.
-  const order = listOrder(items, now);
-  const orderRef = useRef(order);
-  orderRef.current = order;
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) {
-        return;
-      }
-      if (event.key !== "j" && event.key !== "k") return;
-      if (isEditable(event.target)) return;
-      const ids = orderRef.current;
-      if (ids.length === 0) return;
-      // A second page in a split sees the event as handled and skips it.
-      event.preventDefault();
-      const index = selectedId ? ids.indexOf(selectedId) : -1;
-      const nextIndex =
-        event.key === "j"
-          ? Math.min(ids.length - 1, index + 1)
-          : Math.max(0, index - 1);
-      const next = ids[nextIndex];
-      if (next && next !== selectedId) {
-        navigate.toPluginPanel(PANEL_PATH, { subPath: next });
-      }
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [navigate, selectedId]);
-
-  return (
-    <div className="relative h-full">
-      {selectedId ? (
-        <ItemView key={selectedId} id={selectedId} onFlash={showFlash} />
-      ) : (
-        <InboxHome />
-      )}
-      <Flash text={flash?.text ?? null} count={flash?.count ?? 0} />
-    </div>
   );
 }
 
@@ -2229,9 +1558,9 @@ function ThreadInboxPage({ subPath }: PluginNavPanelProps) {
         <Button
           size="sm"
           variant="outline"
-          onClick={() => navigate.toPluginPanel(PANEL_PATH, { subPath: "" })}
+          onClick={() => navigate.toPluginPanel(HOME_PANEL_PATH, { subPath: "" })}
         >
-          All inbox
+          All items on Home
         </Button>
       </div>
     );
@@ -2286,9 +1615,9 @@ function ThreadInboxHeaderActions({ subPath }: PluginNavPanelProps) {
         size="sm"
         variant="ghost"
         className="text-muted-foreground"
-        onClick={() => navigate.toPluginPanel(PANEL_PATH, { subPath: "" })}
+        onClick={() => navigate.toPluginPanel(HOME_PANEL_PATH, { subPath: "" })}
       >
-        All inbox
+        All items
       </Button>
     </div>
   );
@@ -2323,7 +1652,7 @@ function TrayIcon({ className }: { className?: string }) {
 function InboxNavigation() {
   const navigate = useBbNavigate();
   useRealtime(OPEN_INBOX, () => {
-    navigate.toPluginPanel(PANEL_PATH, { subPath: "" });
+    navigate.toPluginPanel(HOME_PANEL_PATH, { subPath: "" });
   });
   return null;
 }
@@ -2334,15 +1663,9 @@ export default definePluginApp((app) => {
     id: "inbox-navigation",
     component: InboxNavigation,
   });
-  app.slots.navPanel({
-    id: PANEL_ID,
-    title: "Inbox",
-    icon: TRAY_ICON,
-    path: PANEL_PATH,
-    component: InboxPage,
-    experimental_sidebar: InboxSidebar,
-    experimental_useBadge: useInboxBadge,
-  });
+  // The Home page: every open item as a card. It took the place of the
+  // global Inbox page.
+  registerHome(app);
   app.slots.navPanel({
     id: THREAD_PANEL_ID,
     title: "Thread inbox",

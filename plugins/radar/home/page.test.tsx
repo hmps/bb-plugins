@@ -5,11 +5,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 import type { HomeItem, Overview } from "./contract";
-import { resetHomeStore } from "./hooks/use-home";
-import { age, askedTitle, clip, dayLine, greetingFor, summarize } from "./lib/home";
+import { resetHomeStore } from "./use-home";
+import { age, askedTitle, clip, dayLine, greetingFor, summarize } from "./lib";
 
-const app = await loadPluginApp(() => import("./app"));
-const panel = app.navPanels[0]!;
+const app = await loadPluginApp(() => import("../app"));
+const panel = app.navPanels.find((candidate) => candidate.path === "home")!;
 
 afterEach(() => {
   cleanup();
@@ -102,13 +102,12 @@ const CLOSED = item({
 function overview(change: Partial<Overview> = {}): Overview {
   const open = change.open ?? Object.values(ITEMS);
   return {
-    inboxAvailable: true,
-    notice: null,
     open,
+    snoozed: [],
     recentlyClosed: [CLOSED],
-    snoozedCount: 0,
+    snoozedCount: change.snoozed?.length ?? 0,
     unreadCount: open.filter((it) => it.readAt === null).length,
-    skippedCount: 0,
+    detection: { enabled: true, reason: null, model: "gpt-test" },
     ...change,
   };
 }
@@ -134,7 +133,24 @@ function rpcFor(initial: Overview = overview()) {
     home_done: close,
     home_snooze: (input: unknown) => {
       const id = (input as { id: string }).id;
-      view = { ...view, open: view.open.filter((it) => it.id !== id), snoozedCount: view.snoozedCount + 1 };
+      const snoozed = view.open.find((it) => it.id === id);
+      view = {
+        ...view,
+        open: view.open.filter((it) => it.id !== id),
+        snoozed: snoozed ? [...view.snoozed, { ...snoozed, status: "snoozed" }] : view.snoozed,
+        snoozedCount: view.snoozedCount + 1,
+      };
+      return { ok: true };
+    },
+    home_unsnooze: (input: unknown) => {
+      const id = (input as { id: string }).id;
+      const woken = view.snoozed.find((it) => it.id === id);
+      view = {
+        ...view,
+        open: woken ? [{ ...woken, status: "open" }, ...view.open] : view.open,
+        snoozed: view.snoozed.filter((it) => it.id !== id),
+        snoozedCount: view.snoozedCount - 1,
+      };
       return { ok: true };
     },
     home_dismiss: close,
@@ -190,8 +206,9 @@ const PANEL_OPEN = { experimental_panel: { openTab: () => true } };
 const CHAT_TAB = { id: "chat", context: { kind: "nav-panel", panelId: "home" }, availability: "action" };
 
 describe("registration", () => {
-  it("adds one Home destination with a badge and no sidebar", () => {
-    expect(app.navPanels).toHaveLength(1);
+  it("adds one Home destination with a badge and no sidebar, in place of the global Inbox page", () => {
+    const visible = app.navPanels.filter((candidate) => !candidate.experimental_hideFromNavigation);
+    expect(visible.map((candidate) => candidate.path)).toEqual(["home"]);
     expect(panel).toMatchObject({ id: "home", title: "Home", icon: "Home", path: "home" });
     expect(panel.experimental_useBadge).toBeTypeOf("function");
     expect(panel.experimental_sidebar).toBeUndefined();
@@ -296,17 +313,30 @@ describe("page layout", () => {
     expect(screen.getByText("Nothing is running right now.")).toBeTruthy();
   });
 
-  it("shows the Inbox notice when the Inbox is not available", async () => {
-    const view = overview({
-      inboxAvailable: false,
-      notice: "The Inbox plugin is not installed or not running.",
-      open: [],
-      recentlyClosed: [],
+  it("shows where detection stands", async () => {
+    renderHome({
+      rpc: rpcFor(overview({ detection: { enabled: false, reason: "no OpenAI API key set", model: "m" } })),
     });
-    renderHome({ rpc: rpcFor(view) });
-    const notice = await screen.findByTestId("home-inbox-unavailable");
-    expect(notice.textContent).toContain("The Inbox plugin is not installed or not running.");
-    expect(screen.getByTestId("home-summary").textContent).toContain("I could not reach your inbox");
+    expect((await screen.findByTestId("home-detection")).textContent).toBe(
+      "Final replies are not scanned for asks: no OpenAI API key set.",
+    );
+  });
+
+  it("lists snoozed items, collapsed, and wakes one", async () => {
+    const snoozed = item({
+      id: "inb_later",
+      question: "Look at the logs",
+      status: "snoozed",
+      snoozedUntil: NOW + 3 * 60 * MINUTE,
+    });
+    const slot = renderHome({ rpc: rpcFor(overview({ snoozed: [snoozed] })) });
+    const group = await screen.findByTestId("home-snoozed");
+    expect(within(group).queryByText("Look at the logs")).toBeNull();
+    fireEvent.click(within(group).getByRole("button", { name: /Snoozed \(1\)/ }));
+    fireEvent.click(within(group).getByRole("button", { name: "Wake now" }));
+    await waitFor(() => expect(callsTo(slot, "home_unsnooze")).toEqual([{ id: "inb_later" }]));
+    await waitFor(() => expect(screen.getByRole("article", { name: "Look at the logs" })).toBeTruthy());
+    expect(screen.queryByTestId("home-snoozed")).toBeNull();
   });
 });
 
@@ -386,6 +416,18 @@ describe("card actions", () => {
     await waitFor(() => expect(callsTo(slot, "home_mark_read")).toEqual([{ id: "inb_decide" }]));
   });
 
+  it("opens the item's thread inbox and marks the item read", async () => {
+    const slot = renderHome();
+    await screen.findAllByTestId("home-card");
+    fireEvent.click(within(card("Ship it now?")).getByRole("button", { name: "Thread inbox" }));
+    expect(slot.inspection.navigateCalls.at(-1)).toEqual({
+      method: "toPluginPanel",
+      path: "thread",
+      options: { subPath: "thr_a" },
+    });
+    await waitFor(() => expect(callsTo(slot, "home_mark_read")).toEqual([{ id: "inb_decide" }]));
+  });
+
   it("keeps the card and shows a toast when the Inbox refuses", async () => {
     const slot = renderHome({
       rpc: {
@@ -403,14 +445,19 @@ describe("card actions", () => {
 });
 
 describe("card footer", () => {
-  it("puts the answers on the left and the same three icon tools on the right of every card", async () => {
+  it("puts the answers on the left and the same four icon tools on the right of every card", async () => {
     renderHome();
     const cards = await screen.findAllByTestId("home-card");
     for (const article of cards) {
       const tools = within(article).getByTestId("home-card-tools");
       const buttons = within(tools).getAllByRole("button");
-      expect(buttons.map((it) => it.getAttribute("aria-label"))).toEqual(["Reply", "Side chat", "Open chat"]);
-      expect(buttons.map((it) => it.getAttribute("title"))).toEqual(["Reply (r)", "Side chat (p)", "Open chat (o)"]);
+      expect(buttons.map((it) => it.getAttribute("aria-label"))).toEqual(["Reply", "Side chat", "Thread inbox", "Open chat"]);
+      expect(buttons.map((it) => it.getAttribute("title"))).toEqual([
+        "Reply (r)",
+        "Side chat (p)",
+        "Thread inbox: every item of this thread, with all actions",
+        "Open chat (o)",
+      ]);
       // Icon only: no visible text.
       expect(tools.textContent).toBe("");
     }
@@ -720,7 +767,7 @@ describe("summary text", () => {
     projectName,
     readAt,
   });
-  const base = { inboxAvailable: true, snoozedCount: 0, runningCount: 0 };
+  const base = { snoozedCount: 0, runningCount: 0 };
 
   it("breaks a large inbox down by kind and project, in whole words", () => {
     const items = [
@@ -755,16 +802,11 @@ describe("summary text", () => {
     });
   });
 
-  it("handles an empty inbox, snoozed items, and a missing Inbox", () => {
+  it("handles an empty inbox and snoozed items", () => {
     expect(summarize({ ...base, open: [] }).hint).toBeNull();
     expect(summarize({ ...base, open: [], snoozedCount: 1 }).hint).toBe(
       "1 item is snoozed for later.",
     );
-    expect(summarize({ ...base, inboxAvailable: false, open: [], runningCount: 1 })).toEqual({
-      checked: "I could not reach your inbox, but I see 1 running thread.",
-      ready: "Your open items show here once the Inbox runs.",
-      hint: null,
-    });
   });
 
   it("writes the date in English", () => {
