@@ -5,9 +5,11 @@ description: The user's inbox in bb — the one place for everything that waits 
 
 # Inbox
 
-The inbox plugin keeps one list of the items that wait on the user, from
-every bb thread. The user works from the inbox (left rail, with a badge), not
-from each thread. Items come from three sources:
+The Radar plugin (it replaces the older Inbox and Home plugins) keeps one
+list of the items that wait on the user, from every bb thread. The user works
+from the Home page (left rail, with a badge), not from each thread. Each
+thread with items also has its own thread inbox. The CLI stays `bb inbox` and
+the agent tool stays `inbox_ask`. Items come from three sources:
 
 - **card** — every pending decision card (`request_decisions`) is mirrored as
   one item. Answering the item answers the card in its thread; answering the
@@ -70,7 +72,7 @@ All commands take `--json`. Errors exit non-zero; with `--json` the error is a
 `{"ok": false, "error": {code, message, hint}}` envelope.
 
 ```bash
-bb inbox open                       # show the Inbox page in connected bb apps
+bb inbox open                       # show the Home page in connected bb apps
 bb inbox list                       # open items (not snoozed), newest ask first
 bb inbox list --all                 # open and snoozed
 bb inbox list --thread thr_abc --json
@@ -129,7 +131,7 @@ open | snoozed. Dates are ISO 8601.
 
 ## Settings
 
-`bb plugin config inbox set <key> <value>`:
+`bb plugin config radar set <key> <value>`:
 
 - `openaiApiKey` (secret) — turns detection on. No key: detection is off and
   no model is called.

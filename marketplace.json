@@ -285,13 +285,14 @@
       }
     },
     {
-      "id": "inbox",
-      "displayName": "Inbox",
-      "description": "One inbox for everything that waits on you: decision cards, inbox_ask items from agents, and asks found in final replies.",
+      "id": "radar",
+      "displayName": "Radar",
+      "description": "One place for everything that waits on you, on a Home page: decision cards, inbox_ask items from agents, and asks found in final replies. Keeps the per-thread inbox and the bb inbox CLI. Replaces Inbox and Home.",
       "icon": {
-        "url": "./plugins/inbox/assets/inbox.svg"
+        "url": "./plugins/radar/assets/inbox.svg"
       },
       "tags": [
+        "radar",
         "inbox",
         "decisions",
         "agents"
@@ -303,9 +304,9 @@
       "source": {
         "git": {
           "url": "https://github.com/hmps/bb-plugins.git",
-          "subdir": "plugins/inbox",
-          "range": "^0.1.0",
-          "tagPrefix": "inbox/"
+          "subdir": "plugins/radar",
+          "range": "^0.3.0",
+          "tagPrefix": "radar/"
         }
       }
     }
