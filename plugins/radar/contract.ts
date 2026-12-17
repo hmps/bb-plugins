@@ -12,11 +12,14 @@
 //   - "detected": the detection pass found an ask in an agent's final reply.
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+import { homeRpcMethods } from "./home/contract";
 
 // ---------------------------------------------------------------------------
 // Constants
 
-export const PLUGIN_ID = "inbox";
+export const PLUGIN_ID = "radar";
+/** The plugin id before Radar. Radar imports its data and skips its messages. */
+export const LEGACY_PLUGIN_ID = "inbox";
 /** Realtime channel. Every write publishes it; the payload is ItemsChanged. */
 export const ITEMS_CHANGED = "items-changed";
 export const DECISIONS_PLUGIN_ID = "bb--decisions";
@@ -359,6 +362,8 @@ export const rpcContract = defineRpcContract({
       unreadCount: z.number().int().nonnegative(),
     }),
   },
+  // The Home page (home/page.tsx).
+  ...homeRpcMethods,
 });
 export type RpcContract = typeof rpcContract;
 

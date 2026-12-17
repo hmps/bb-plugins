@@ -19,7 +19,15 @@ import {
   experimental_PluginRpcRefusal,
   type BbPluginApi,
 } from "@get-bb/plugin-sdk";
+import { join } from "node:path";
+import { buildOverview } from "./home/overview";
 import { z } from "zod";
+import {
+  LEGACY_INBOX_ID,
+  importLegacySettings,
+  importLegacyStore,
+  readLegacySettings,
+} from "./legacy-import";
 import { OPEN_INBOX } from "./navigation";
 import {
   buildCardResponse,
@@ -33,6 +41,7 @@ import {
   DEFAULT_DETECTION_MODEL,
   ITEMS_CHANGED,
   LIMITS,
+  LEGACY_PLUGIN_ID,
   PLUGIN_ID,
   PROMPT_EXAMPLES,
   PUSH_METHOD,
@@ -68,6 +77,9 @@ const DISCOVERY_PAGE = 100;
 const NO_KEY_REASON = "no OpenAI API key set";
 const NUDGE_DATE_KEY = "nudge-date";
 const ANSWER_EVENT_PAGE = 100;
+/** Closed items home_overview reads to find the few closed in the last day. */
+const HOME_CLOSED_SCAN = 100;
+const HOME_OK = { ok: true as const };
 /** Events per read when finding an ask's message; the server allows 100. */
 const MESSAGE_EVENT_PAGE = 100;
 /** Pages read back at most when finding an ask's message. */
@@ -94,9 +106,25 @@ export const INSTRUCTIONS = `Every ask to the user goes through a decision card 
 
 const pushOutputSchema = z.object({ ok: z.boolean() }).passthrough();
 
+/** Radar's setting keys and types, for the settings import. */
+const SETTING_TYPES = {
+  openaiApiKey: "string",
+  detectionModel: "string",
+  askThreshold: "number",
+  resolveThreshold: "number",
+  answerThreshold: "number",
+  pings: "boolean",
+  feedbackThreadId: "string",
+  nudgeHour: "number",
+  name: "string",
+} as const;
+const SECRET_SETTING_KEYS = ["openaiApiKey"] as const;
+
 export interface InboxDeps {
   createDetector?: (options: DetectorOptions) => Detector;
   now?: () => number;
+  /** bb's data directory, where the Inbox and Home data to import live. Default: the server's. */
+  legacyDataDir?: string | null;
 }
 
 type ThreadLike = {
@@ -344,9 +372,51 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
         experimental_schema: z.number().int().min(0).max(23),
         default: 9,
       },
+      name: {
+        type: "string",
+        label: "Your name",
+        description: "Shown under the Home greeting. Leave empty to show the date.",
+        default: "",
+      },
     });
 
-    const store = createStore(bb.storage.database(), now, () => publish());
+    const database = bb.storage.database();
+    const store = createStore(database, now, () => publish());
+
+    // Import the Inbox and Home data once, before any read is registered.
+    // A failure leaves the old data as it is and tries again on the next load.
+    const legacyDataDir =
+      deps.legacyDataDir === undefined ? bb.server.experimental_dataDir : deps.legacyDataDir;
+    if (legacyDataDir) {
+      try {
+        const result = importLegacyStore(
+          database,
+          join(legacyDataDir, "plugins", LEGACY_INBOX_ID, "data.db"),
+          now(),
+        );
+        if (result.status === "imported") {
+          bb.log.info(`imported the Inbox store: ${JSON.stringify(result.copied)} of ${JSON.stringify(result.legacy)}`);
+        }
+      } catch (error) {
+        bb.log.error(`Inbox store import failed; the next load tries again: ${errorMessage(error)}`);
+      }
+      try {
+        const result = await importLegacySettings(
+          {
+            keys: SETTING_TYPES,
+            set: (values) => settings.experimental_set(values as never),
+            kv: bb.storage.kv,
+          },
+          () => readLegacySettings(legacyDataDir, SECRET_SETTING_KEYS),
+          now(),
+        );
+        if (result.status === "imported") {
+          bb.log.info(`imported settings ${result.settings.join(", ") || "(none)"} and kv ${result.kv.join(", ") || "(none)"}`);
+        }
+      } catch (error) {
+        bb.log.error(`settings import failed; the next load tries again: ${errorMessage(error)}`);
+      }
+    }
     const lifetime = new AbortController();
     bb.onDispose(() => lifetime.abort());
 
@@ -745,7 +815,7 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
           if (row.type !== "client/turn/requested") continue;
           const request = row.data;
           if (request.initiator !== "user" || request.senderThreadId || request.retryOfRequestId ||
-              request.originPluginId === PLUGIN_ID) continue;
+              request.originPluginId === PLUGIN_ID || request.originPluginId === LEGACY_PLUGIN_ID) continue;
           const text = request.input
             .filter((part) => part.visibility !== "agent-only")
             .filter((part) => part.type === "text")
@@ -1285,6 +1355,54 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
       async status() {
         return { detection: (await detection()).status, ...store.counts() };
       },
+
+      // The Home page (home/page.tsx). Each write runs the same helper as
+      // its items_* twin and returns { ok: true }.
+      async home_overview() {
+        const items = store.list({ includeClosed: true, closedLimit: HOME_CLOSED_SCAN });
+        return buildOverview(items, now(), (await detection()).status);
+      },
+      async home_answer(input) {
+        const given = [input.answers, input.text, input.acceptRecommendation].filter(
+          (value) => value !== undefined,
+        );
+        if (given.length !== 1) {
+          refuse("invalid", "give exactly one of answers, text, or acceptRecommendation");
+        }
+        await answerItem(input);
+        return HOME_OK;
+      },
+      async home_done({ id }) {
+        await doneItem(id, undefined);
+        return HOME_OK;
+      },
+      home_snooze({ id, until }) {
+        liveItem(id);
+        if (until <= now()) refuse("invalid", "until must be in the future");
+        store.snooze(id, until);
+        publish();
+        return HOME_OK;
+      },
+      home_unsnooze({ id }) {
+        liveItem(id);
+        store.unsnooze(id);
+        publish();
+        return HOME_OK;
+      },
+      async home_dismiss({ id }) {
+        await dismissItem(id);
+        return HOME_OK;
+      },
+      home_mark_read({ id }) {
+        if (store.get(id) === null) refuse("not_found", `no inbox item ${id}`);
+        store.markRead(id);
+        publish();
+        return HOME_OK;
+      },
+      async home_reject({ id, reason }) {
+        await rejectItem(id, reason);
+        return HOME_OK;
+      },
     });
 
     // -----------------------------------------------------------------------
@@ -1312,7 +1430,7 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
     bb.cli.register(
       defineCli({
         name: "inbox",
-        summary: "Open the Inbox page or manage items that wait on the user",
+        summary: "Open Home or manage items that wait on the user",
         commands: {
           open: cliCommand({
             summary: "Show the Inbox page in connected bb apps",

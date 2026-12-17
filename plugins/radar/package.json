@@ -1,14 +1,14 @@
 {
-  "name": "bb-plugin-inbox",
-  "version": "0.2.5",
+  "name": "bb-plugin-radar",
+  "version": "0.3.0",
   "type": "module",
   "engines": {
     "bb": ">=0.50",
     "bbPluginSdk": ">=0.6.255"
   },
   "bb": {
-    "name": "Inbox",
-    "description": "One place for everything that waits on you. Mirrors decision cards from every thread, gives agents an inbox_ask tool, detects asks in final replies with an optional OpenAI key, and pings once per new item. Answers go back to the source thread. Dismiss is silent; Reject stores the reason as a labeled example that detection and agents read. Adds `bb inbox open|list|ask|close|dismiss|reject|examples`.",
+    "name": "Radar",
+    "description": "One place for everything that waits on you, on the Home page. Mirrors decision cards from every thread, gives agents an inbox_ask tool, detects asks in final replies with an optional OpenAI key, and pings once per new item. Answers go back to the source thread. Dismiss is silent; Reject stores the reason as a labeled example that detection and agents read. Keeps the per-thread inbox and adds `bb inbox open|list|ask|close|dismiss|reject|examples`. Replaces the Inbox and Home plugins and imports their data.",
     "branding": {
       "icon": "./assets/inbox.svg"
     },
@@ -39,7 +39,7 @@
     "typescript": "^5.7.0",
     "vitest": "^4.1.12"
   },
-  "description": "An inbox of the items that wait on you: decision cards, agent asks, and detected asks from every bb thread, in the left rail with a badge.",
+  "description": "Radar: the items that wait on you (decision cards, agent asks, and detected asks from every bb thread) on a Home page in the left rail, plus a per-thread inbox.",
   "license": "MIT",
   "keywords": [
     "bb-plugin"

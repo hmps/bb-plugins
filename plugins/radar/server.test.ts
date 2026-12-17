@@ -87,7 +87,7 @@ async function setup(options: {
     makeThreadResponse({ id, projectId: "proj_1", title: `Thread ${id}`, parentThreadId: parents[id] ?? null });
 
   const { bb, harness } = createFakePluginHost({
-    pluginId: "inbox",
+    pluginId: "radar",
     settings: { pings: true, ...options.settings },
     sdk: {
       threads: {
@@ -105,7 +105,7 @@ async function setup(options: {
       plugins: { callRpc: async () => ({ ok: true, channels: ["web"] }) },
     } as never,
   });
-  await createInboxPlugin({ createDetector, now: () => clock.now })(bb);
+  await createInboxPlugin({ createDetector, now: () => clock.now, legacyDataDir: null })(bb);
 
   const calls = (path: string) => harness.inspection.sdk.callsTo(path) as Record<string, unknown>[][];
   const pings = () => calls("plugins.callRpc").map(([args]) => args!);
@@ -1159,5 +1159,79 @@ describe("items_list thread filter", () => {
 
     const liveB = (await t.harness.behavior.callRpc("items_list", { threadId: "thr_b" })) as { items: Item[] };
     expect(liveB.items.map((item) => item.question)).toEqual(["Open B?"]);
+  });
+});
+
+describe("Home RPC (home_*)", () => {
+  type Overview = {
+    open: { id: string; readAt: number | null }[];
+    snoozed: { id: string }[];
+    recentlyClosed: { id: string }[];
+    snoozedCount: number;
+    detection: { enabled: boolean };
+  };
+  async function ask(t: Awaited<ReturnType<typeof setup>>, question: string, kind = "do") {
+    await t.harness.behavior.callAgentTool(TOOL_NAME, { kind, question }, { threadId: "thr_a" });
+    return (await t.list()).find((item) => item.question === question)!;
+  }
+  const overview = async (t: Awaited<ReturnType<typeof setup>>) =>
+    (await t.harness.behavior.callRpc("home_overview", null)) as Overview;
+  const refusal = (promise: Promise<unknown>) =>
+    promise.then(
+      () => null,
+      (error: unknown) => (error as Error).message,
+    );
+
+  it("shows open, snoozed, and recently closed items from the store", async () => {
+    const t = await setup();
+    const first = await ask(t, "First?");
+    const second = await ask(t, "Second?");
+    const third = await ask(t, "Third?");
+    t.clock.now += 1_000;
+    expect(await t.harness.behavior.callRpc("home_snooze", { id: second.id, until: T0 + 3_600_000 })).toEqual({ ok: true });
+    expect(await t.harness.behavior.callRpc("home_done", { id: third.id })).toEqual({ ok: true });
+    expect(await t.harness.behavior.callRpc("home_mark_read", { id: first.id })).toEqual({ ok: true });
+
+    const view = await overview(t);
+    expect(view.open.map((item) => item.id)).toEqual([first.id]);
+    expect(view.open[0]!.readAt).toBe(T0 + 1_000);
+    expect(view.snoozed.map((item) => item.id)).toEqual([second.id]);
+    expect(view.recentlyClosed.map((item) => item.id)).toEqual([third.id]);
+    expect(view.detection.enabled).toBe(false);
+
+    // Waking puts it back; a Home write sends the same "items-changed" signal.
+    const signals = t.harness.realtimeSignals.length;
+    expect(await t.harness.behavior.callRpc("home_unsnooze", { id: second.id })).toEqual({ ok: true });
+    expect((await overview(t)).open.map((item) => item.id).sort()).toEqual([first.id, second.id].sort());
+    expect(t.harness.realtimeSignals.length).toBeGreaterThan(signals);
+    expect(t.harness.realtimeSignals.at(-1)).toMatchObject({ channel: ITEMS_CHANGED });
+  });
+
+  it("answers, dismisses, and rejects as the items_* twins do", async () => {
+    const t = await setup();
+    const decide = await ask(t, "Pick one?", "decide");
+    const gone = await ask(t, "Gone?");
+    const noise = await ask(t, "Noise?");
+    await t.harness.behavior.callRpc("home_answer", { id: decide.id, text: "Option B" });
+    await t.harness.behavior.callRpc("home_dismiss", { id: gone.id });
+    await t.harness.behavior.callRpc("home_reject", { id: noise.id, reason: "a status line" });
+
+    const all = (await t.harness.behavior.callRpc("items_list", { includeClosed: true })) as { items: Item[] };
+    const byId = new Map(all.items.map((item) => [item.id, item]));
+    expect(byId.get(decide.id)).toMatchObject({ status: "closed", closeReason: "answered", answer: "Option B" });
+    expect(byId.get(gone.id)).toMatchObject({ status: "closed", closeReason: "dismissed" });
+    expect(byId.get(noise.id)).toMatchObject({ status: "closed", closeReason: "rejected" });
+    expect(t.sentText(0)).toContain("Option B");
+  });
+
+  it("refuses an answer with no choice or two, and a snooze into the past", async () => {
+    const t = await setup();
+    const item = await ask(t, "Pick?", "decide");
+    expect(await refusal(t.harness.behavior.callRpc("home_answer", { id: item.id }))).toMatch(/exactly one/);
+    expect(
+      await refusal(t.harness.behavior.callRpc("home_answer", { id: item.id, text: "A", acceptRecommendation: true })),
+    ).toMatch(/exactly one/);
+    expect(await refusal(t.harness.behavior.callRpc("home_snooze", { id: item.id, until: T0 - 1 }))).toMatch(/future/);
+    expect((await overview(t)).open.map((open) => open.id)).toEqual([item.id]);
   });
 });
