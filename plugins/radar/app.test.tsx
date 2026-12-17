@@ -8,17 +8,30 @@ import { resetInboxStore } from "./hooks/use-inbox";
 import { groupThreadItems } from "./lib/inbox";
 
 const app = await loadPluginApp(() => import("./app"));
-const panel = app.navPanels[0]!;
+/** The per-thread inbox page: every card of one thread, with all actions. */
+const threadPanel = app.navPanels.find((entry) => entry.path === "thread")!;
 
 afterEach(() => {
   cleanup();
   resetInboxStore();
 });
 
-describe("rail icon", () => {
-  it("points the nav panel at the registered tray icon, not a missing built-in", () => {
-    expect(panel.icon).toBe("inbox/tray");
+describe("registration", () => {
+  it("registers the tray icon, Home in the rail, and no global Inbox page", () => {
     expect(app.icons.map((icon) => icon.name)).toContain("inbox/tray");
+    expect(threadPanel.icon).toBe("inbox/tray");
+    expect(app.navPanels.map((entry) => entry.path).sort()).toEqual(["home", "thread"]);
+  });
+
+  it("opens Home when the CLI asks to open the inbox", async () => {
+    const overlay = app.appOverlays.find((entry) => entry.id === "inbox-navigation")!;
+    const slot = renderSlot(overlay, {});
+    await slot.emitRealtime("open-inbox", null);
+    expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({
+      method: "toPluginPanel",
+      path: "home",
+      options: { subPath: "" },
+    });
   });
 });
 
@@ -80,120 +93,10 @@ function callsTo(slot: ReturnType<typeof renderSlot>, method: string) {
     .map((call) => call.input);
 }
 
-describe("badge", () => {
-  function Probe() {
-    const badge = panel.experimental_useBadge!();
-    return <pre data-testid="badge">{JSON.stringify(badge)}</pre>;
-  }
-
-  it("counts open items, not snoozed ones, with warning tone while one is unread", async () => {
-    renderSlot({ component: Probe }, {}, {
-      rpc: rpcFor([
-        item({ id: "a", readAt: null }),
-        item({ id: "b", readAt: NOW }),
-        item({ id: "c", status: "snoozed", snoozedUntil: NOW + 3_600_000 }),
-      ]),
-    });
-    await waitFor(() =>
-      expect(JSON.parse(screen.getByTestId("badge").textContent!)).toEqual({
-        count: 2,
-        label: "2 waiting",
-        tone: "warning",
-      }),
-    );
-  });
-
-  it("is null when nothing waits", async () => {
-    const slot = renderSlot({ component: Probe }, {}, { rpc: rpcFor([]) });
-    await waitFor(() => expect(callsTo(slot, "items_list")).toHaveLength(1));
-    await waitFor(() => expect(screen.getByTestId("badge").textContent).toBe("null"));
-  });
-});
-
-describe("sidebar", () => {
-  it("puts unread first, then newest ask, and hides snoozed items in a collapsed group", async () => {
-    const items = [
-      item({ id: "read-new", question: "Read and new", readAt: NOW, lastAskedAt: NOW - 1_000 }),
-      item({ id: "unread-old", question: "Unread and old", lastAskedAt: NOW - 86_400_000 }),
-      item({ id: "unread-new", question: "Unread and new", lastAskedAt: NOW - 5_000, askCount: 3 }),
-      item({ id: "sleeping", question: "Sleeping", status: "snoozed", snoozedUntil: NOW + 3_600_000 }),
-    ];
-    const slot = renderSlot(
-      { component: panel.experimental_sidebar! },
-      { subPath: "unread-old" },
-      { rpc: rpcFor(items) },
-    );
-
-    const waiting = await screen.findByRole("list", { name: "Waiting" });
-    const rows = within(waiting).getAllByRole("button");
-    expect(rows.map((row) => row.dataset.itemId)).toEqual([
-      "unread-new",
-      "unread-old",
-      "read-new",
-    ]);
-    expect(rows[1]!.getAttribute("aria-current")).toBe("page");
-    expect(within(rows[0]!).getByText("×3")).toBeTruthy();
-    expect(screen.queryByText("Sleeping")).toBeNull();
-
-    const group = screen.getByRole("button", { name: /Snoozed \(1\)/ });
-    expect(group.getAttribute("aria-expanded")).toBe("false");
-    fireEvent.click(group);
-    expect(screen.getByText("Sleeping")).toBeTruthy();
-
-    fireEvent.click(rows[2]!);
-    expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({
-      method: "toPluginPanel",
-      path: "inbox",
-      options: { subPath: "read-new" },
-    });
-  });
-
-  it("shows the empty state", async () => {
-    renderSlot({ component: panel.experimental_sidebar! }, { subPath: "" }, { rpc: rpcFor([]) });
-    expect(await screen.findByText("All clear")).toBeTruthy();
-  });
-});
-
-describe("page", () => {
-  it("shows the empty state and the detection status with no item selected", async () => {
-    renderSlot(panel, { subPath: "" }, { rpc: rpcFor([]) });
-    expect(
-      await screen.findByRole("heading", { name: "Nothing waits on you." }),
-    ).toBeTruthy();
-    expect(
-      await screen.findByText(
-        "Final replies are not scanned for asks: no OpenAI API key set",
-      ),
-    ).toBeTruthy();
-  });
-
-  it("opens the source thread in place or in a split, at the source message", async () => {
-    const asked = item({ messageSeq: 42 });
-    const slot = renderSlot(panel, { subPath: asked.id }, { rpc: rpcFor([asked]) });
-
-    fireEvent.click(await screen.findByRole("button", { name: "Open thread: Fix login · web" }));
-    expect(slot.inspection.navigateCalls.at(-1)).toEqual({
-      method: "toThread", threadId: "thr_a", options: { messageSeq: 42 },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Open thread in split: Fix login · web" }));
-    expect(slot.inspection.navigateCalls.at(-1)).toEqual({
-      method: "toThread", threadId: "thr_a", options: { split: true, messageSeq: 42 },
-    });
-  });
-
-  it("opens an older item without a source message at the end of its thread", async () => {
-    const old = item();
-    const slot = renderSlot(panel, { subPath: old.id }, { rpc: rpcFor([old]) });
-
-    fireEvent.click(await screen.findByRole("button", { name: /^Open thread in split/ }));
-    expect(slot.inspection.navigateCalls.at(-1)).toEqual({
-      method: "toThread", threadId: "thr_a", options: { split: true },
-    });
-  });
-
+describe("item cards", () => {
   it("shows the source passage of a detected item as a collapsed quote", async () => {
     const detected = item({ source: "detected", excerpt: "1. Redis\n2. Postgres\n\nShould I build option 1?" });
-    renderSlot(panel, { subPath: detected.id }, { rpc: rpcFor([detected]) });
+    renderSlot(threadPanel, { subPath: detected.threadId }, { rpc: rpcFor([detected]) });
 
     const summary = await screen.findByText("From the thread");
     const details = summary.closest("details")!;
@@ -203,32 +106,10 @@ describe("page", () => {
 
   it("renders an older item that has no excerpt", async () => {
     const old = item({ source: "detected", context: "Plain context." });
-    renderSlot(panel, { subPath: old.id }, { rpc: rpcFor([old]) });
+    renderSlot(threadPanel, { subPath: old.threadId }, { rpc: rpcFor([old]) });
 
     expect(await screen.findByText("Plain context.")).toBeTruthy();
     expect(screen.queryByText("From the thread")).toBeNull();
-  });
-
-  it("marks a tool item read once and answers it with the option text", async () => {
-    const tool = item({ options: ["Ship it", "Wait"], recommendation: "Ship it" });
-    const slot = renderSlot(panel, { subPath: tool.id }, { rpc: rpcFor([tool]) });
-
-    await screen.findByRole("heading", { name: "Ship it now?" });
-    await waitFor(() =>
-      expect(callsTo(slot, "items_mark_read")).toEqual([{ id: tool.id }]),
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: /^Wait/ }));
-    await waitFor(() =>
-      expect(callsTo(slot, "items_answer")).toEqual([{ id: tool.id, text: "Wait" }]),
-    );
-    expect(await screen.findByText("Answered: Wait")).toBeTruthy();
-    expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({
-      method: "toPluginPanel",
-      path: "inbox",
-      options: { subPath: "" },
-    });
-    expect(callsTo(slot, "items_mark_read")).toHaveLength(1);
   });
 
   it("answers a one-decision card with the option index, or accepts the recommendation", async () => {
@@ -252,7 +133,7 @@ describe("page", () => {
         ],
       },
     });
-    const slot = renderSlot(panel, { subPath: card.id }, { rpc: rpcFor([card]) });
+    const slot = renderSlot(threadPanel, { subPath: card.threadId }, { rpc: rpcFor([card]) });
 
     fireEvent.click(await screen.findByRole("button", { name: /^SQLite/ }));
     await waitFor(() =>
@@ -263,7 +144,7 @@ describe("page", () => {
     cleanup();
     resetInboxStore();
 
-    const again = renderSlot(panel, { subPath: card.id }, { rpc: rpcFor([card]) });
+    const again = renderSlot(threadPanel, { subPath: card.threadId }, { rpc: rpcFor([card]) });
     fireEvent.click(await screen.findByRole("button", { name: "Accept recommendation" }));
     await waitFor(() =>
       expect(callsTo(again, "items_answer")).toEqual([
@@ -293,7 +174,7 @@ describe("page", () => {
         decisions: [decision("First", 0), decision("Second", null)],
       },
     });
-    const slot = renderSlot(panel, { subPath: card.id }, { rpc: rpcFor([card]) });
+    const slot = renderSlot(threadPanel, { subPath: card.threadId }, { rpc: rpcFor([card]) });
 
     const submit = await screen.findByRole("button", { name: "Submit answers" });
     // No Accept: the second decision has no suggested option. No Reply either.
@@ -313,27 +194,9 @@ describe("page", () => {
     );
   });
 
-  it("shows an RPC error inline and keeps the item", async () => {
-    const tool = item({ readAt: NOW });
-    renderSlot(panel, { subPath: tool.id }, {
-      rpc: {
-        ...rpcFor([tool]),
-        items_dismiss: () => {
-          throw new Error("server down");
-        },
-      },
-    });
-    fireEvent.click(await screen.findByRole("button", { name: "Dismiss" }));
-    const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("server down");
-    const heading = screen.getByRole("heading", { name: "Ship it now?" });
-    // A header action shows its failure next to the header, above the question.
-    expect(alert.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  });
-
   it("rejects only with a reason, typed in the reject box", async () => {
     const tool = item({ readAt: NOW });
-    const slot = renderSlot(panel, { subPath: tool.id }, {
+    const slot = renderSlot(threadPanel, { subPath: tool.threadId }, {
       rpc: {
         ...rpcFor([tool]),
         items_reject: (input) => ({ ...tool, id: idOf(input), status: "closed", closeReason: "rejected" }),
@@ -354,61 +217,6 @@ describe("page", () => {
     );
   });
 
-  it("dismisses with e, but not while typing in the reply box or with a modifier", async () => {
-    const tool = item({ readAt: NOW });
-    const slot = renderSlot(panel, { subPath: tool.id }, {
-      rpc: {
-        ...rpcFor([tool]),
-        items_dismiss: (input) => ({
-          ...tool,
-          id: idOf(input),
-          status: "closed",
-          closeReason: "dismissed",
-        }),
-      },
-    });
-    await screen.findByRole("heading", { name: "Ship it now?" });
-
-    fireEvent.keyDown(screen.getByRole("textbox"), { key: "e" });
-    fireEvent.keyDown(document.body, { key: "e", metaKey: true });
-    fireEvent.keyDown(document.body, { key: "e", ctrlKey: true });
-    fireEvent.keyDown(document.body, { key: "e", shiftKey: true });
-    // An open Snooze menu takes the key.
-    fireEvent.click(screen.getByRole("button", { name: "Snooze" }));
-    fireEvent.keyDown(screen.getByRole("menuitem", { name: /Tomorrow/ }), { key: "e" });
-    fireEvent.click(screen.getByRole("button", { name: "Snooze" }));
-    expect(screen.queryByRole("menu")).toBeNull();
-    expect(callsTo(slot, "items_dismiss")).toEqual([]);
-
-    fireEvent.keyDown(document.body, { key: "e" });
-    await waitFor(() =>
-      expect(callsTo(slot, "items_dismiss")).toEqual([{ id: tool.id }]),
-    );
-    // The confirmation floats over the page, out of the layout flow.
-    const toast = await screen.findByText("Dismissed");
-    expect(toast.closest("[role=status]")!.className).toContain("absolute");
-  });
-
-  it("sends e to the item page the user last used when two are open", async () => {
-    const first = item({ id: "inb_0000000001", readAt: NOW, question: "First?" });
-    const second = item({ id: "inb_0000000002", readAt: NOW, question: "Second?" });
-    const dismiss = (input: unknown) => ({
-      ...(idOf(input) === first.id ? first : second),
-      status: "closed",
-      closeReason: "dismissed",
-    });
-    const rpc = { ...rpcFor([first, second]), items_dismiss: dismiss };
-    const one = renderSlot(panel, { subPath: first.id }, { rpc });
-    const two = renderSlot(panel, { subPath: second.id }, { rpc });
-    const heading = await screen.findByRole("heading", { name: "Second?" });
-
-    fireEvent.pointerDown(heading);
-    fireEvent.keyDown(document.body, { key: "e" });
-    await waitFor(() =>
-      expect(callsTo(two, "items_dismiss")).toEqual([{ id: second.id }]),
-    );
-    expect(callsTo(one, "items_dismiss")).toEqual([]);
-  });
 });
 
 describe("reply images", () => {
@@ -419,7 +227,7 @@ describe("reply images", () => {
   const png = (name: string) => new File(["png"], name, { type: "image/png" });
 
   function setup(tool: Item, upload: (args: unknown) => Promise<unknown>) {
-    return renderSlot(panel, { subPath: tool.id }, {
+    return renderSlot(threadPanel, { subPath: tool.threadId }, {
       rpc: rpcFor([tool]),
       sdk: { projects: { attachments: { upload } } } as never,
     });
@@ -575,8 +383,6 @@ describe("thread header button", () => {
 });
 
 describe("thread page", () => {
-  const threadPanel = app.navPanels.find((entry) => entry.path === "thread")!;
-  const inboxPanel = app.navPanels.find((entry) => entry.path === "inbox")!;
 
   const waiting = item({
     id: "inb_open",
@@ -630,9 +436,6 @@ describe("thread page", () => {
   it("is hidden from navigation and titled after the thread", async () => {
     expect(threadPanel).toMatchObject({ id: "thread-inbox", title: "Thread inbox", icon: "inbox/tray" });
     expect(threadPanel.experimental_hideFromNavigation).toBe(true);
-    // The Inbox panel stays the first and only rail entry.
-    expect(app.navPanels[0]!.path).toBe("inbox");
-    expect(inboxPanel.experimental_hideFromNavigation).toBeUndefined();
 
     const slot = renderSlot(threadPanel, { subPath: "thr_a" }, { rpc: threadRpc([waiting]) });
     await waitFor(() =>
@@ -943,7 +746,7 @@ describe("thread page", () => {
     expect(within(card("Ship it now?")).queryByRole("alert")).toBeNull();
   });
 
-  it("goes back to the thread, to all of the inbox, and to a source message", async () => {
+  it("goes back to the thread, to Home, and to a source message", async () => {
     const slot = renderSlot(threadPanel, { subPath: "thr_a" }, { rpc: threadRpc([waiting, resolved]) });
     fireEvent.click(within(await screen.findByRole("article")).getByRole("button", { name: /Jump to message/ }));
     expect(slot.inspection.navigateCalls.at(-1)).toEqual({
@@ -960,9 +763,9 @@ describe("thread page", () => {
     const actions = renderSlot({ component: threadPanel.headerContent! }, { subPath: "thr_a" }, { rpc: threadRpc([]) });
     fireEvent.click(screen.getByRole("button", { name: "Back to thread" }));
     expect(actions.inspection.navigateCalls.at(-1)).toEqual({ method: "toThread", threadId: "thr_a" });
-    fireEvent.click(screen.getByRole("button", { name: "All inbox" }));
+    fireEvent.click(screen.getByRole("button", { name: "All items" }));
     expect(actions.inspection.navigateCalls.at(-1)).toMatchObject({
-      method: "toPluginPanel", path: "inbox", options: { subPath: "" },
+      method: "toPluginPanel", path: "home", options: { subPath: "" },
     });
     cleanup();
 

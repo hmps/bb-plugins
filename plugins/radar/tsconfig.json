@@ -25,6 +25,7 @@
     "*.tsx",
     "components",
     "lib",
-    "hooks"
+    "hooks",
+    "home"
   ]
 }

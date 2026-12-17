@@ -52,8 +52,8 @@
       "source": "./plugins/child-thread-split"
     },
     {
-      "name": "inbox",
-      "source": "./plugins/inbox"
+      "name": "radar",
+      "source": "./plugins/radar"
     }
   ]
 }

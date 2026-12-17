@@ -1,9 +1,14 @@
-# bb-plugin-inbox
+# bb-plugin-radar
 
-One place for everything that waits on you. The inbox collects the items
-that wait on the user from every bb thread, shows them in the left rail with
-a badge, and sends each answer back to the thread that asked. It works in
-every thread and has no dependency on Starbase or Beads.
+Radar is one place for everything that waits on you. It collects the items
+that wait on the user from every bb thread, shows them on the Home page, and
+sends each answer back to the thread that asked. It works in every thread and
+has no dependency on Starbase or Beads.
+
+Radar joins two earlier plugins: Inbox (the store, the CLI, the `inbox_ask`
+tool, detection, and the thread inbox) and Home (the page). The CLI is still
+`bb inbox`, and the agent tool is still `inbox_ask`. See
+[Migration](#migration-from-inbox-and-home).
 
 ## Sources
 
@@ -20,18 +25,41 @@ recommendation. It never adds a duplicate and never pings.
 
 ## UI
 
-A navigation entry in the left rail with a badge (open, unread count). The
-list shows open items newest ask first, with snoozed items apart. Each item
-shows its question, context, options, recommendation, and source thread.
-A detected item also shows "From the thread": a collapsed quote of the
-passage of the reply that it came from.
-The source thread chip opens the thread in place; its split button opens it
-beside the inbox. Both scroll to the agent's last message in the turn that
-made the item, and highlight it. The ask is in the folded work just above it.
-bb cannot reveal an earlier message of a turn: it is folded into the work.
-Items from before 0.1.5 have no message and open at the end.
-The page refetches on the realtime signal `items-changed`
-(`{ openCount, unreadCount }`), which every write publishes.
+### Home
+
+**Home** is in the left rail, with a badge (open, unread count). It is the
+global inbox: there is no separate Inbox page.
+
+- **Left column:** a greeting, a short summary, a checklist of open items
+  (items closed in the last day are struck through), and the threads that run
+  now. Below them, one line tells if detection is on.
+- **Right column:** one card for each open item, with inline actions: answer
+  an option, reply in your own words, approve, mark done, snooze, dismiss,
+  reject, open the chat in the side panel, open the thread inbox, or open the
+  full thread. Below the cards: **Snoozed (N)**, folded, with each wake time
+  and a **Wake now** button.
+- **Bottom:** a composer that starts a new thread and opens it.
+- **Side panel:** a "Chat" tab that shows the live chat of a card's thread
+  (or of a moving thread) beside the page.
+
+Home reloads on the realtime signal `items-changed`
+(`{ openCount, unreadCount }`), which every write publishes. It also reloads
+every 60 seconds while it is open, when the window gets focus, after a
+reconnect, and after each action.
+
+| Key | Action |
+| --- | --- |
+| `j` / `↓` | Make the next card active, scroll to it, and mark it read. |
+| `k` / `↑` | Make the previous card active. |
+| `e` | Dismiss the active card. The next card becomes active. |
+| `r` | Open the reply box on the active card. |
+| `p` | Open the active card's chat in the side panel. |
+| `o` | Open the active card's thread. |
+| `Esc` | Close the reply or reject box, or clear the active card. |
+| `Cmd/Ctrl+Enter` | Send the reply or the reject reason. |
+
+Keys do nothing while you type in a text field or while the Snooze menu is
+open. In a split, the Home page you touched last takes the keys.
 
 ### Thread inbox
 
@@ -45,13 +73,13 @@ The button opens the thread inbox, a page with every item of that thread
 (`/plugins/<id>/thread/<threadId>`). The page is not in the left rail or
 the command palette, and the thread list stays in the sidebar. The title
 bar shows the thread title (click it to go back to the thread), then
-"Inbox" and the open count. **Back to thread** and **All inbox** are on
-its right.
+"Inbox" and the open count. **Back to thread** and **All items** (Home)
+are on its right.
 
 - Open items show as cards, unread first, then newest ask first. Each card
-  has all the actions of the item page: answer, Accept recommendation,
+  has all the actions: answer, Accept recommendation,
   Done, Snooze, Hand to parent, Reject, and Dismiss. The action runs in
-  place; the page does not go to the Inbox page. An error shows on its own
+  place; the page does not go to Home. An error shows on its own
   card.
 - The page does not mark items read. An unread card shows a dot.
 - **Jump to message** opens the thread at the item's source message, when
@@ -124,10 +152,6 @@ bb inbox examples list
 bb inbox examples delete rej_…
 ```
 
-Keys on the inbox page (not while you type, not with a modifier): `j` and
-`k` go to the next and previous item, and `e` dismisses the open item. The
-confirmation floats over the bottom of the page, so the buttons do not move.
-
 ## Pings
 
 One push notification per new item, any source: title `Inbox · Decide` (or
@@ -192,9 +216,10 @@ detector error logs a warning and changes nothing.
 | `pings`            | `true`       | One push per new item, and the daily nudge.              |
 | `nudgeHour`        | `9`          | Hour of the daily nudge (0-23, server local time).       |
 | `feedbackThreadId` | (empty)      | Thread that gets each rejected item and its reason.      |
+| `name`             | (empty)      | Shown under the Home greeting. Empty shows the date.     |
 
 ```
-bb plugin config inbox set pings false
+bb plugin config radar set pings false
 ```
 
 ## CLI
@@ -213,7 +238,7 @@ bb inbox status [--json]
 bb inbox detections [--limit <n>] [--json]
 ```
 
-`bb inbox open` shows the Inbox page in apps connected when the server sends
+`bb inbox open` shows the Home page in apps connected when the server sends
 the request. With `--json`, `{"ok":true}` confirms that the server sent it.
 
 `bb inbox list --json` prints an array that matches `cliItemSchema` in
@@ -222,6 +247,23 @@ renamed or removed. See `skills/inbox/SKILL.md` for examples.
 
 Use the same `--key` for the same question across threads in a project.
 A repeat bumps an open or snoozed item or returns its saved answer from the last seven days.
+
+## Migration from inbox and home
+
+On load, before it serves a read, Radar copies the data of the old `inbox`
+plugin into its own store (`legacy-import.ts`):
+
+- every item (all statuses), every rejected example, and the detection log,
+  from `<dataDir>/plugins/inbox/data.db`, opened read-only;
+- the settings and the OpenAI key of `inbox`, and the `name` setting of
+  `home`. A value that Radar already has wins.
+
+The copy uses `INSERT OR IGNORE`, then counts the rows on both sides. It
+records a marker only when every source row is in Radar, so a failed copy
+runs again on the next load. It never changes or deletes the old data, which
+stays as a backup. Disable the old plugins with `bb plugin disable inbox` and
+`bb plugin disable home`. Do not remove them: `bb plugin remove` deletes
+their data.
 
 ## Card sync
 
@@ -266,4 +308,6 @@ bb plugin build .
 
 Files: `contract.ts` (shared shapes), `server.ts` (wiring), `store.ts`
 (SQLite store), `cards.ts` (card parsing and answers), `detection.ts`
-(the two-pass detector), `app.tsx` (UI).
+(the two-pass detector), `legacy-import.ts` (the one-time copy from
+`inbox` and `home`), `app.tsx` (the thread inbox and wiring), and `home/`
+(the Home page and its `home_*` RPC).
