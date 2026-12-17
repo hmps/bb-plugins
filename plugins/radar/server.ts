@@ -27,6 +27,7 @@ import {
   importLegacySettings,
   importLegacyStore,
   readLegacySettings,
+  readStoredSettingKeys,
 } from "./legacy-import";
 import { OPEN_INBOX } from "./navigation";
 import {
@@ -404,6 +405,7 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
         const result = await importLegacySettings(
           {
             keys: SETTING_TYPES,
+            stored: () => readStoredSettingKeys(legacyDataDir, PLUGIN_ID, SECRET_SETTING_KEYS),
             set: (values) => settings.experimental_set(values as never),
             kv: bb.storage.kv,
           },

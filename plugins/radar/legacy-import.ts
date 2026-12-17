@@ -104,6 +104,7 @@ export function importLegacyStore(
         legacyCounts[key] = count;
         copied[key] = 0;
         if (rows.length === 0) continue;
+        if (table === "detection_log") makeRoomForLegacyLog(target, columns, rows);
         const insert = target.prepare(
           `INSERT OR IGNORE INTO ${quote(table)} (${columns.map(quote).join(", ")})
            VALUES (${columns.map(() => "?").join(", ")})`,
@@ -134,6 +135,25 @@ export function importLegacyStore(
   } finally {
     legacy.close();
   }
+}
+
+/**
+ * detection_log ids are an AUTOINCREMENT counter in both stores, so they
+ * collide when Radar logged rows before a retried import. No legacy row can
+ * be in the target yet (the rows and the marker commit together), so move
+ * Radar's own rows above every legacy id: the legacy rows keep their ids and
+ * stay older, and the newest-2000 prune keeps Radar's newer rows.
+ */
+function makeRoomForLegacyLog(target: Db, columns: string[], rows: unknown[][]): void {
+  const idIndex = columns.indexOf("id");
+  if (idIndex < 0) return;
+  const { maxTarget } = target
+    .prepare(`SELECT COALESCE(MAX(id), 0) AS maxTarget FROM detection_log`)
+    .get() as { maxTarget: number };
+  if (maxTarget === 0) return;
+  const maxLegacy = rows.reduce<number>((max, row) => Math.max(max, Number(row[idIndex]) || 0), 0);
+  const shift = Math.max(maxTarget, maxLegacy);
+  target.prepare(`UPDATE detection_log SET id = id + ?`).run(shift);
 }
 
 // ---------------------------------------------------------------------------
@@ -198,9 +218,46 @@ export function readLegacySettings(
   return { values, kv };
 }
 
+/**
+ * The setting and secret keys that `pluginId` already stores, from bb.db and
+ * its secret files. Read-only. Empty when bb.db is missing.
+ */
+export function readStoredSettingKeys(
+  dataDir: string,
+  pluginId: string,
+  secretKeys: readonly string[],
+): Set<string> {
+  const keys = new Set<string>();
+  const bbDbPath = join(dataDir, "bb.db");
+  if (existsSync(bbDbPath)) {
+    const db = openReadOnly(bbDbPath);
+    try {
+      const table = db
+        .prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'plugin_settings'`)
+        .get();
+      if (table) {
+        for (const row of db
+          .prepare(`SELECT key FROM plugin_settings WHERE plugin_id = ?`)
+          .all(pluginId) as { key: string }[]) {
+          keys.add(row.key);
+        }
+      }
+    } finally {
+      db.close();
+    }
+  }
+  for (const key of secretKeys) {
+    const path = join(dataDir, "plugins", pluginId, "secrets", key);
+    if (existsSync(path) && readFileSync(path, "utf8")) keys.add(key);
+  }
+  return keys;
+}
+
 export interface SettingsTarget {
   /** Radar's own setting keys and types. */
   keys: Record<string, "string" | "number" | "boolean">;
+  /** The keys that Radar already stores; their values win over legacy ones. */
+  stored(): Set<string>;
   set(values: Record<string, string | number | boolean>): Promise<unknown>;
   kv: {
     get<T>(key: string): Promise<T | undefined>;
@@ -215,8 +272,8 @@ export type SettingsImport =
 
 /**
  * Copies the legacy settings and kv rows into Radar, once. Only keys that
- * Radar defines, with the right type, are copied; Radar's kv rows that
- * already exist win. Returns the copied key names (never the values).
+ * Radar defines, with the right type, are copied; Radar's settings, secrets,
+ * and kv rows that already exist win. Returns the copied key names (never the values).
  */
 export async function importLegacySettings(
   target: SettingsTarget,
@@ -227,7 +284,9 @@ export async function importLegacySettings(
   const legacy = read();
   if (legacy === null) return { status: "no-legacy-data" };
   const settings: Record<string, string | number | boolean> = {};
+  const stored = target.stored();
   for (const [key, value] of Object.entries(legacy.values)) {
+    if (stored.has(key)) continue;
     const type = target.keys[key];
     if (type !== undefined && typeof value === type) settings[key] = value as string | number | boolean;
   }

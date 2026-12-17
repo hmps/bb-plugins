@@ -11,6 +11,7 @@ import {
   importLegacySettings,
   importLegacyStore,
   readLegacySettings,
+  readStoredSettingKeys,
   type SettingsTarget,
 } from "./legacy-import";
 import { createInboxPlugin } from "./server";
@@ -166,6 +167,35 @@ describe("importLegacyStore", () => {
     expect((target.prepare(`SELECT COUNT(*) AS n FROM items`).get() as { n: number }).n).toBe(legacy.ids.length);
   });
 
+  it("keeps every legacy log row and Radar's newer rows when Radar logged before a retry", () => {
+    const dir = tempDir();
+    const legacy = legacyInbox(dir);
+    const legacyLog = dump(legacy.db, "detection_log");
+    const target = new Database(":memory:");
+    const store = createStore(target, () => T0);
+    // A failed first import: Radar ran and logged with ids 1..3, the same ids as legacy rows.
+    for (let i = 0; i < 3; i++) {
+      store.logDetection({
+        threadId: "thr_radar", at: T0 + 100 + i, outcome: "no-ask", scores: null, passTwoRan: false,
+        createdIds: [], repeatedIds: [], resolvedIds: [], durationMs: 1, error: null,
+      });
+    }
+
+    expect(importLegacyStore(target, legacy.path, T0)).toMatchObject({
+      status: "imported", copied: { detection_log: legacyLog.length },
+    });
+    const rows = target.prepare(`SELECT * FROM detection_log ORDER BY id`).all() as { id: number; thread_id: string }[];
+    expect(rows.slice(0, legacyLog.length)).toEqual(legacyLog);
+    expect(rows.slice(legacyLog.length).map((row) => row.thread_id)).toEqual(["thr_radar", "thr_radar", "thr_radar"]);
+    // The next row goes above every id, so the newest-first prune keeps Radar's rows.
+    store.logDetection({
+      threadId: "thr_next", at: T0 + 200, outcome: "no-ask", scores: null, passTwoRan: false,
+      createdIds: [], repeatedIds: [], resolvedIds: [], durationMs: 1, error: null,
+    });
+    const last = target.prepare(`SELECT thread_id FROM detection_log ORDER BY id DESC LIMIT 1`).get() as { thread_id: string };
+    expect(last.thread_id).toBe("thr_next");
+  });
+
   it("reads an older Inbox schema without the newer columns", () => {
     const dir = tempDir();
     mkdirSync(join(dir, "old"));
@@ -228,6 +258,7 @@ function fakeTarget(): SettingsTarget & { values: Record<string, unknown>; store
   return {
     values,
     store,
+    stored: () => new Set(Object.keys(values)),
     keys: { openaiApiKey: "string", feedbackThreadId: "string", askThreshold: "number", pings: "boolean", name: "string", nudgeHour: "number" },
     async set(next) {
       Object.assign(values, next);
@@ -269,6 +300,32 @@ describe("importLegacySettings", () => {
     target.values.feedbackThreadId = "thr_changed_in_radar";
     expect(await importLegacySettings(target, read, T0 + 1)).toEqual({ status: "already-imported" });
     expect(target.values.feedbackThreadId).toBe("thr_changed_in_radar");
+  });
+
+  it("keeps the settings and secrets that Radar already stores", async () => {
+    const dir = tempDir();
+    legacyBbDb(dir);
+    const target = fakeTarget();
+    // Set in Radar before the import ran, or by a load that failed before its marker.
+    target.values.pings = true;
+    target.values.openaiApiKey = "sk-rotated-in-radar";
+
+    await importLegacySettings(target, () => readLegacySettings(dir, ["openaiApiKey"]), T0);
+
+    expect(target.values).toMatchObject({ pings: true, openaiApiKey: "sk-rotated-in-radar", askThreshold: 0.7 });
+  });
+
+  it("finds Radar's stored setting keys and secrets in bb.db and its secret files", () => {
+    const dir = tempDir();
+    legacyBbDb(dir);
+    const db = new Database(join(dir, "bb.db"));
+    db.prepare(`INSERT INTO plugin_settings VALUES ('radar', 'pings', 'true', 1)`).run();
+    db.close();
+    mkdirSync(join(dir, "plugins", "radar", "secrets"), { recursive: true });
+    writeFileSync(join(dir, "plugins", "radar", "secrets", "openaiApiKey"), "sk-radar");
+
+    expect([...readStoredSettingKeys(dir, "radar", ["openaiApiKey"])].sort()).toEqual(["openaiApiKey", "pings"]);
+    expect([...readStoredSettingKeys(tempDir(), "radar", ["openaiApiKey"])]).toEqual([]);
   });
 
   it("sets no marker when bb.db is missing", async () => {
