@@ -30,17 +30,27 @@ recommendation. It never adds a duplicate and never pings.
 **Home** is in the left rail, with a badge (open, unread count). It is the
 global inbox: there is no separate Inbox page.
 
-- **Left column:** a greeting, a short summary, a checklist of open items
-  (items closed in the last day are struck through), and the threads that run
-  now. Below them, one line tells if detection is on.
-- **Right column:** one card for each open item, with inline actions: answer
-  an option, reply in your own words, approve, mark done, snooze, dismiss,
-  reject, open the chat in the side panel, open the thread inbox, or open the
-  full thread. Below the cards: **Snoozed (N)**, folded, with each wake time
-  and a **Wake now** button.
-- **Bottom:** a composer that starts a new thread and opens it.
+- **Top:** a greeting, a headline ("Seven things need you.") with the counts
+  by kind and the number of working threads, and a **New chat** button. New
+  chat opens the composer in the project of the current tab.
+- **Project tabs:** **All**, then one tab per project with its open count,
+  most items first. Extra projects go in a "…" menu. **N snoozed** at the
+  right shows the snoozed items, each with its wake time and **Wake now**.
+- **Cards:** one card for each open item. A card shows the agent's summary,
+  the options (the recommended one is selected), or the passage of the agent
+  message that the ask came from. The footer has **Snooze**, **More**,
+  **Done**, **Steer**, and one primary button that sends the selected option
+  or the recommendation. **Steer** sends text to the source thread and keeps
+  the item open. **More** has: snooze until tomorrow, open the chat beside,
+  open the thread, hand to the parent thread, and **Don't show again**.
+  **Don't show again** rejects the item with a reason that trains detection.
+- **Focus view:** a click on a card title (or `Enter`) opens two panes. The
+  left pane lists **Needs you**, **In progress** (items you acted on whose
+  thread still runs), and **Closed**, with ages. The right pane shows the
+  recent agent messages, the ask, **Waiting on you** with the actions, and a
+  Steer box. The top bar has **Archive** and **Done**.
 - **Side panel:** a "Chat" tab that shows the live chat of a card's thread
-  (or of a moving thread) beside the page.
+  beside the page.
 
 Home reloads on the realtime signal `items-changed`
 (`{ openCount, unreadCount }`), which every write publishes. It also reloads
@@ -49,17 +59,18 @@ reconnect, and after each action.
 
 | Key | Action |
 | --- | --- |
-| `j` / `↓` | Make the next card active, scroll to it, and mark it read. |
-| `k` / `↑` | Make the previous card active. |
-| `e` | Dismiss the active card. The next card becomes active. |
-| `r` | Open the reply box on the active card. |
-| `p` | Open the active card's chat in the side panel. |
-| `o` | Open the active card's thread. |
-| `Esc` | Close the reply or reject box, or clear the active card. |
-| `Cmd/Ctrl+Enter` | Send the reply or the reject reason. |
+| `j` / `↓` | Make the next card active, scroll to it, and mark it read. In the focus view, show the next item. |
+| `k` / `↑` | Make the previous card active, or show the previous item. |
+| `Enter` | Open the active card in the focus view. |
+| `e` | Archive the active item. The next item becomes active. |
+| `s` | Snooze the active item until tomorrow morning. |
+| `r` | Open the Steer box of the active item. |
+| `p` | Open the active item's chat in the side panel. |
+| `o` | Open the active item's thread. |
+| `Esc` | Close the Steer or reason box, leave the focus view, or clear the active card. |
+| `Cmd/Ctrl+Enter` | Send the Steer text or the reason. |
 
-Keys do nothing while you type in a text field or while the Snooze menu is
-open. In a split, the Home page you touched last takes the keys.
+Keys do nothing while you type in a text field or while a menu is open. In a split, the Home page you touched last takes the keys.
 
 ### Thread inbox
 
