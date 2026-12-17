@@ -1,5 +1,5 @@
-// Pure logic for the Home page: greeting, summary lines, card actions, and
-// times. No React, no SDK runtime; app.tsx and the tests import it.
+// Pure logic for the Home page: greeting, summary lines, tabs, card choices,
+// and times. No React, no SDK runtime; app.tsx and the tests import it.
 import type { CardAnswer, HomeItem } from "./contract";
 
 // ---------------------------------------------------------------------------
@@ -48,22 +48,16 @@ export function clip(text: string, max: number): string {
 }
 
 export interface SummaryInput {
-  open: readonly Pick<HomeItem, "kind" | "projectName" | "readAt">[];
-  snoozedCount: number;
+  open: readonly Pick<HomeItem, "kind">[];
   /** Threads that run now. */
   runningCount: number;
 }
 
 export interface Summary {
-  /** "I checked your inbox and 2 running threads." */
-  checked: string;
-  /** "Three things are ready for your review." */
-  ready: string;
-  /**
-   * "3 decisions and 1 approval across web and api. 2 of them are new.", or
-   * null. Built from whole words and names only: it never cuts text.
-   */
-  hint: string | null;
+  /** "Seven things need you." */
+  title: string;
+  /** "4 decisions, 1 approval, and 2 to-dos. 3 threads are working.", or null. */
+  detail: string | null;
 }
 
 /** "a", "a and b", "a, b, and c". */
@@ -79,40 +73,12 @@ const KIND_NOUNS: Record<KnownKind, [one: string, many: string]> = {
   do: ["to-do", "to-dos"],
 };
 
-/** Projects named in full before "and N more". */
-const PROJECTS_NAMED = 2;
-
-/** "across web, api, and 3 more", most items first; null with no project. */
-function projectPhrase(open: SummaryInput["open"]): string | null {
-  const counts = new Map<string, number>();
-  for (const item of open) {
-    const name = item.projectName?.trim();
-    if (name) counts.set(name, (counts.get(name) ?? 0) + 1);
-  }
-  const names = [...counts.entries()]
-    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-    .map(([name]) => name);
-  if (names.length === 0) return null;
-  if (names.length === 1) return `in ${names[0]}`;
-  // "and 1 more" reads worse than the third name, so name up to three.
-  if (names.length <= PROJECTS_NAMED + 1) return `across ${listWords(names)}`;
-  const rest = names.length - PROJECTS_NAMED;
-  return `across ${listWords([...names.slice(0, PROJECTS_NAMED), `${rest} more`])}`;
-}
-
-/** The two summary lines and the small hint under them. Deterministic. */
-export function summarize({ open, snoozedCount, runningCount }: SummaryInput): Summary {
-  const runningPart =
-    runningCount > 0
-      ? `${runningCount} running ${plural(runningCount, "thread", "threads")}`
-      : null;
-
-  const checked = `I checked your inbox${runningPart ? ` and ${runningPart}` : ""}.`;
-
-  let ready: string;
-  if (open.length === 0) ready = "Nothing waits on you right now.";
-  else if (open.length === 1) ready = "One thing is ready for your review.";
-  else ready = `${countWord(open.length)} things are ready for your review.`;
+/** The two summary lines under the greeting. Deterministic. */
+export function summarize({ open, runningCount }: SummaryInput): Summary {
+  let title: string;
+  if (open.length === 0) title = "Nothing needs you.";
+  else if (open.length === 1) title = "One thing needs you.";
+  else title = `${countWord(open.length)} things need you.`;
 
   const sentences: string[] = [];
   if (open.length > 0) {
@@ -123,23 +89,59 @@ export function summarize({ open, snoozedCount, runningCount }: SummaryInput): S
         return n > 0 ? `${n} ${plural(n, one, many)}` : null;
       })
       .filter((part): part is string => part !== null);
-    const where = projectPhrase(open);
-    sentences.push(`${listWords(kinds)}${where ? ` ${where}` : ""}.`);
+    sentences.push(`${listWords(kinds)}.`);
+  }
+  if (runningCount > 0) {
+    sentences.push(`${runningCount} ${plural(runningCount, "thread is", "threads are")} working.`);
+  }
+  return { title, detail: sentences.length > 0 ? sentences.join(" ") : null };
+}
 
-    const unread = open.filter((item) => item.readAt === null).length;
-    // All new or none new says nothing the dots do not show.
-    if (unread > 0 && unread < open.length) {
-      sentences.push(`${unread} of them ${plural(unread, "is", "are")} new.`);
+// ---------------------------------------------------------------------------
+// Project tabs
+
+/** The tab key of items with no project. */
+export const NO_PROJECT_TAB = "none";
+/** The tab key of every item. */
+export const ALL_TAB = "all";
+
+export interface ProjectTab {
+  key: string;
+  label: string;
+  count: number;
+}
+
+/** The tab key of an item: its project, or NO_PROJECT_TAB. */
+export function tabOf(item: Pick<HomeItem, "projectId">): string {
+  return item.projectId ?? NO_PROJECT_TAB;
+}
+
+/**
+ * "All", then one tab per project with open items, most items first (then by
+ * name), then "No project" when some items have none.
+ */
+export function projectTabs(open: readonly Pick<HomeItem, "projectId" | "projectName">[]): ProjectTab[] {
+  const projects = new Map<string, ProjectTab>();
+  let loose = 0;
+  for (const item of open) {
+    if (item.projectId === null) {
+      loose++;
+      continue;
     }
+    const tab = projects.get(item.projectId);
+    if (tab) tab.count++;
+    else projects.set(item.projectId, { key: item.projectId, label: item.projectName?.trim() || "Project", count: 1 });
   }
-  if (snoozedCount > 0) {
-    sentences.push(
-      open.length > 0
-        ? `${snoozedCount} more ${plural(snoozedCount, "is", "are")} snoozed.`
-        : `${snoozedCount} ${plural(snoozedCount, "item is", "items are")} snoozed for later.`,
-    );
-  }
-  return { checked, ready, hint: sentences.length > 0 ? sentences.join(" ") : null };
+  const sorted = [...projects.values()].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+  return [
+    { key: ALL_TAB, label: "All", count: open.length },
+    ...sorted,
+    ...(loose > 0 ? [{ key: NO_PROJECT_TAB, label: "No project", count: loose }] : []),
+  ];
+}
+
+export function inTab(item: Pick<HomeItem, "projectId">, tab: string): boolean {
+  return tab === ALL_TAB || tabOf(item) === tab;
 }
 
 // ---------------------------------------------------------------------------
@@ -185,81 +187,94 @@ export type AnswerInput =
   | { text: string }
   | { acceptRecommendation: true };
 
-export type CardAction =
-  | { type: "answer"; label: string; input: AnswerInput; suggested: boolean }
-  | { type: "done"; label: string; suggested: boolean };
+/** One option of a card, shown as a radio row. */
+export interface Choice {
+  label: string;
+  /** What the option does, or null. */
+  does: string | null;
+  input: AnswerInput;
+  recommended: boolean;
+}
 
-const PILL_LABEL_MAX = 48;
+/** The filled button of a card when no option is selected. */
+export type PrimaryAction =
+  | { type: "answer"; label: string; input: AnswerInput }
+  | { type: "done"; label: string };
 
-/**
- * The inline pills of a card, in display order. "Open chat" is not here: the
- * page adds it to every card.
- */
-export function actionsFor(item: HomeItem): CardAction[] {
-  const actions: CardAction[] = [];
+export interface CardChoices {
+  options: Choice[];
+  /** The option selected at first: the recommended one, or null. */
+  preselected: number | null;
+  /** The primary action with no option selected, or null. */
+  fallback: PrimaryAction | null;
+}
+
+/** The longest label of the primary button. */
+export const PRIMARY_LABEL_MAX = 48;
+
+/** The options a card shows, and its primary action with no option selected. */
+export function choicesFor(item: HomeItem): CardChoices {
   const kind = kindOf(item);
+  const options: Choice[] = [];
+  let fallback: PrimaryAction | null = null;
 
   if (item.source === "card" && item.card) {
     const decisions = item.card.decisions;
     if (decisions.length === 1) {
       const decision = decisions[0]!;
       decision.options.forEach((option, index) => {
-        actions.push({
-          type: "answer",
-          label: clip(option.label, PILL_LABEL_MAX),
+        options.push({
+          label: option.label,
+          does: option.does.trim() || null,
           input: { answers: [{ option: index }] },
-          suggested: decision.suggested === index,
+          recommended: decision.suggested === index,
         });
       });
     } else if (decisions.every((decision) => decision.suggested !== null)) {
-      // Several decisions do not fit as pills; offer the suggested set.
-      actions.push({
-        type: "answer",
-        label: "Accept suggestions",
-        input: { acceptRecommendation: true },
-        suggested: true,
-      });
+      // Several decisions do not fit as rows; offer the suggested set.
+      fallback = { type: "answer", label: "Accept suggestions", input: { acceptRecommendation: true } };
     }
   } else {
     const recommendation = item.recommendation?.trim() || null;
-    const options = item.options ?? [];
-    for (const option of options) {
-      actions.push({
-        type: "answer",
-        label: clip(option, PILL_LABEL_MAX),
+    for (const option of item.options ?? []) {
+      options.push({
+        label: option,
+        does: null,
         input: { text: option },
-        suggested: recommendation !== null && recommendation === option.trim(),
+        recommended: recommendation !== null && recommendation === option.trim(),
       });
     }
-    const recommendationIsOption = options.some((option) => option.trim() === recommendation);
+    const recommendationIsOption = options.some((option) => option.recommended);
     if (recommendation && !recommendationIsOption) {
-      // Send the text on screen, as the Inbox page does: a repeated ask can
-      // change the recommendation before this page refreshes.
-      actions.push({
+      // Send the text on screen: a repeated ask can change the
+      // recommendation before this page refreshes.
+      fallback = {
         type: "answer",
         label:
-          recommendation.length <= PILL_LABEL_MAX
+          recommendation.length <= PRIMARY_LABEL_MAX
             ? recommendation
             : kind === "approve"
               ? "Approve"
               : "Accept recommendation",
         input: { text: recommendation },
-        suggested: true,
-      });
+      };
     } else if (!recommendation && options.length === 0 && kind === "approve") {
-      actions.push({
-        type: "answer",
-        label: "Approve",
-        input: { text: "Approved." },
-        suggested: true,
-      });
+      fallback = { type: "answer", label: "Approve", input: { text: "Approved." } };
     }
   }
-
-  if (kind === "do") {
-    actions.push({ type: "done", label: "Mark done", suggested: actions.length === 0 });
+  // A to-do has no separate Done: "Mark done" is its primary action.
+  if (kind === "do" && options.length === 0 && fallback === null) {
+    fallback = { type: "done", label: "Mark done" };
   }
-  return actions;
+  const recommended = options.findIndex((option) => option.recommended);
+  return { options, preselected: recommended === -1 ? null : recommended, fallback };
+}
+
+/** The primary action for a selected option, or the fallback. */
+export function primaryFor(choices: CardChoices, selected: number | null): PrimaryAction | null {
+  const option = selected === null ? undefined : choices.options[selected];
+  if (option) return { type: "answer", label: clip(option.label, PRIMARY_LABEL_MAX), input: option.input };
+  return choices.fallback;
 }
 
 // ---------------------------------------------------------------------------
@@ -330,6 +345,65 @@ export function snoozeChoices(now: number): SnoozeChoice[] {
 }
 
 // ---------------------------------------------------------------------------
+// Focus view lists
+
+/** Close reasons of items the user acted on; their thread may still work on them. */
+const ACTED = new Set(["answered", "done", "handed"]);
+
+/**
+ * Splits the closed items into "In progress" (the user acted, and the thread
+ * runs now) and "Closed" (the rest).
+ */
+export function splitClosed<T extends Pick<HomeItem, "threadId" | "closeReason">>(
+  closed: readonly T[],
+  runningThreadIds: ReadonlySet<string>,
+): { inProgress: T[]; done: T[] } {
+  const inProgress: T[] = [];
+  const done: T[] = [];
+  for (const item of closed) {
+    if (ACTED.has(item.closeReason ?? "") && runningThreadIds.has(item.threadId)) inProgress.push(item);
+    else done.push(item);
+  }
+  return { inProgress, done };
+}
+
+/** "Answered", "Done", "Handed to parent", ... for a closed item's status chip. */
+export function closedLabel(reason: string | null): string {
+  switch (reason) {
+    case "answered":
+      return "Answered";
+    case "answered-in-thread":
+      return "Answered in thread";
+    case "done":
+      return "Done";
+    case "dismissed":
+      return "Archived";
+    case "rejected":
+      return "Not shown again";
+    case "handed":
+      return "Handed to parent";
+    case "card-settled":
+      return "Settled in thread";
+    case "resolved":
+      return "Resolved";
+    default:
+      return "Closed";
+  }
+}
+
+/** Closed items whose close time is today, local time. */
+export function closedTodayCount(closed: readonly Pick<HomeItem, "closedAt">[], now: number): number {
+  const midnight = new Date(now);
+  midnight.setHours(0, 0, 0, 0);
+  return closed.filter((item) => item.closedAt !== null && item.closedAt >= midnight.getTime()).length;
+}
+
+/** The time of day, "10:02". */
+export function clock(at: number): string {
+  return new Date(at).toLocaleTimeString(DATE_LOCALE, { hour: "2-digit", minute: "2-digit", hour12: false });
+}
+
+// ---------------------------------------------------------------------------
 // Moving threads
 
 /** The fields of a sidebar thread Home reads to decide it is moving. */
@@ -350,22 +424,6 @@ export function isMoving(thread: MovingCandidate): boolean {
   if (thread.status === "active" || thread.status === "starting") return true;
   const { workflows, backgroundAgents, backgroundCommands } = thread.activity;
   return workflows + backgroundAgents + backgroundCommands > 0;
-}
-
-/**
- * How a free-text reply reaches the Inbox: as the one decision's answer on a
- * card, as the answer text on any other item, or not at all (a card with
- * several decisions, or one Home could not read).
- */
-export function replyInput(item: HomeItem, text: string): AnswerInput | null {
-  if (item.source === "card") {
-    return item.card?.decisions.length === 1 ? { answers: [{ text }] } : null;
-  }
-  return { text };
-}
-
-export function canReply(item: HomeItem): boolean {
-  return replyInput(item, "reply") !== null;
 }
 
 /** The next item to make active when `id` leaves the list: below it, else above. */

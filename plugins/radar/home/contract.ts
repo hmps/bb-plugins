@@ -78,6 +78,8 @@ export const homeItemSchema = z.object({
   excerpt: z.string().nullable().optional(),
   /** What the user answered, when the item closed by an answer. */
   answer: z.string().nullable().optional(),
+  /** How many times the agent asked. */
+  askCount: z.number().int().positive().optional(),
   /** The source thread's parent at creation, or null. */
   parentThreadId: z.string().nullable().optional(),
 });

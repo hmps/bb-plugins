@@ -46,6 +46,7 @@ export function toHomeItem(item: Item): HomeItem {
     closeReason: item.closeReason,
     messageSeq: item.messageSeq,
     excerpt: item.excerpt,
+    askCount: item.askCount,
     answer: item.answer,
     parentThreadId: item.parentThreadId,
   };

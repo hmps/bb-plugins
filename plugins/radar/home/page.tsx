@@ -1,63 +1,68 @@
 // bb-plugin-radar — the Home page.
 //
 // One "Home" destination in the navigation rail. It took the place of the
-// global Inbox page. The page has two columns that collapse to one on a
-// narrow pane:
-//   - left: a greeting, a short summary, a checklist of open items (and the
-//     ones closed today, struck through), the threads that are moving, and
-//     whether detection reads final replies;
-//   - right: one actionable card per open item, then the snoozed items.
-// A new-thread composer floats at the bottom of the page. A "Chat" tab in
-// bb's side panel shows a card's thread beside the page. Each card opens its
-// thread inbox (app.tsx) for the actions a card has no room for.
+// global Inbox page. One 720 px column:
+//   - a greeting, two summary lines, and a "New chat" button;
+//   - project tabs ("All", one per project, "No project"), with a "…" menu
+//     for the tabs that do not fit, and a quiet "N snoozed" link;
+//   - one card per open item: the agent's summary, the real content (the
+//     options, or the passage the ask came from), and an action bar with
+//     Done, Steer, and the recommended action as the one primary button.
+// A click on a card title opens the focus view in the same page: a list of
+// the items (Needs you / In progress / Closed) and the item's timeline, its
+// actions, and a Steer box. A "Chat" tab in bb's side panel shows a card's
+// thread beside the page.
 //
-// Keyboard: j/k or the arrow keys move the active card, e dismisses it, r
-// opens the reply box, p opens its chat in the side panel, o opens the full
-// thread, and Escape closes a box or clears the active card.
+// Keyboard: j/k or the arrow keys move the active card (or the focused item
+// in the focus view), Enter opens the focus view, e archives, r opens the
+// Steer box, p opens the chat in the side panel, o opens the full thread, and
+// Escape closes a box, leaves the focus view, or clears the active card.
 //
 // The page talks to server.ts through the home_* RPC methods, and imports
 // the contract's types only.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent, ReactNode, RefObject } from "react";
 import {
   ThreadChat,
   type definePluginApp,
-  experimental_NewThreadComposer as NewThreadComposer,
-  experimental_ThreadStatusGlyph as ThreadStatusGlyph,
   experimental_showErrorToast,
   experimental_useAppPanel,
   experimental_useSidebarThreads,
   useBbContext,
   useBbNavigate,
-  useSdk,
   useSettings,
   type ExperimentalBadge,
-  type NewThreadRequest,
   type PluginNavPanelProps,
-  type PluginSidebarThread,
 } from "@get-bb/plugin-sdk/app";
-import type { HomeItem, Overview } from "./contract";
+import type { HomeItem, TimelineMessage } from "./contract";
 import {
+  ALL_TAB,
   DATE_LOCALE,
   KIND_LABELS,
-  actionsFor,
-  breadcrumb,
-  canReply,
-  dayLine,
-  describe,
   age,
   askedTitle,
-  elapsed,
+  breadcrumb,
+  choicesFor,
+  clock,
+  closedLabel,
+  closedTodayCount,
+  dayLine,
+  describe,
   greetingFor,
+  inTab,
   isMoving,
   kindOf,
   neighbourOf,
-  replyInput,
+  primaryFor,
+  projectTabs,
   snoozeChoices,
+  splitClosed,
   summarize,
   type AnswerInput,
-  type CardAction,
+  type CardChoices,
   type KnownKind,
+  type PrimaryAction,
+  type ProjectTab,
 } from "./lib";
 import {
   markReadLocally,
@@ -69,32 +74,35 @@ import {
   type HomeRpc,
 } from "./use-home";
 import {
+  AlarmGlyph,
   ApproveGlyph,
+  ArchiveGlyph,
+  ArrowLeftGlyph,
+  ArrowUpGlyph,
   ArrowUpRightGlyph,
-  BanGlyph,
-  BellGlyph,
+  AskGlyph,
   CheckGlyph,
   ChevronDownGlyph,
   ChevronRightGlyph,
-  CircleCheckGlyph,
+  ChevronUpGlyph,
+  EllipsisGlyph,
+  EyeOffGlyph,
   HandGlyph,
-  PanelRightGlyph,
-  ReplyGlyph,
+  ListGlyph,
+  MessageGlyph,
+  PenGlyph,
+  RadarGlyph,
+  SparkleGlyph,
   SplitGlyph,
-  XGlyph,
+  UserGlyph,
 } from "./glyphs";
-import { TrayGlyph } from "../components/ui/glyphs";
 import { wakeLabel } from "../lib/inbox";
 import { cn } from "../lib/utils";
 
 const PANEL_ID = "home";
 export const HOME_PANEL_PATH = "home";
-/** The per-thread inbox page in app.tsx: one thread's items, with every action. */
-const THREAD_INBOX_PATH = "thread";
-/** Open items the checklist shows before "Show all". */
-const CHECKLIST_LIMIT = 7;
-/** Moving threads shown before "+N more". */
-const MOVING_LIMIT = 6;
+/** Project tabs shown before the "…" menu. */
+const TAB_LIMIT = 4;
 /** How long a confirmation line stays on the page. */
 const FLASH_MS = 4_000;
 /** The side-panel tab that shows a thread's chat. */
@@ -105,15 +113,8 @@ const CHAT_TAB = {
   availability: "action",
 } as const;
 /** The contract's limits (app.tsx imports the contract's types only). */
-const REPLY_MAX = 4_000;
+const STEER_MAX = 4_000;
 const REJECT_REASON_MAX = 500;
-/**
- * One page column. From @5xl up it is its own scroll area, with the composer
- * clearance at the bottom. The small side padding (cancelled by the negative
- * margin) keeps focus rings and hover borders inside the scroll clip.
- */
-const COLUMN =
-  "min-w-0 @5xl:-mx-3 @5xl:h-full @5xl:min-h-0 @5xl:overflow-y-auto @5xl:overscroll-contain @5xl:px-3 @5xl:pb-64 @5xl:pt-24 [scrollbar-width:thin]";
 
 // ---------------------------------------------------------------------------
 // Keyboard scope
@@ -138,7 +139,7 @@ function ownsKey(pane: HTMLElement, target: EventTarget | null): boolean {
   return !activePane?.isConnected || activePane === pane;
 }
 
-/** Arrow keys and Escape act only from inside the page or from the body. */
+/** Arrow keys, Enter, and Escape act only from inside the page or from the body. */
 function isLocalKey(pane: HTMLElement, target: EventTarget | null): boolean {
   return target === document.body || (target instanceof Node && pane.contains(target));
 }
@@ -153,18 +154,29 @@ function isEditable(target: EventTarget | null): boolean {
   );
 }
 
+/** A key on a button or link does that control's own work. */
+function isControl(target: EventTarget | null): boolean {
+  return target instanceof HTMLElement && Boolean(target.closest("button, a, [role='menuitem']"));
+}
+
 // ---------------------------------------------------------------------------
 // Small parts
 
 /**
- * One quiet hue per kind, as the Inbox page uses: blue decisions, coral
- * approvals, gold to-dos. Host theme tokens only, so both themes work.
+ * One quiet hue per kind: blue decisions, coral approvals, gold to-dos. Host
+ * theme tokens only, so both themes work.
  */
 const KIND_CHIP: Record<KnownKind, string> = {
   decide: "bg-timeline-accent/10 text-timeline-accent",
   approve: "bg-attention/10 text-attention",
   do: "bg-warning/10 text-warning-text",
 };
+
+function KindGlyph({ kind, className }: { kind: KnownKind; className?: string }) {
+  if (kind === "approve") return <ApproveGlyph className={className} />;
+  if (kind === "do") return <HandGlyph className={className} />;
+  return <SplitGlyph className={className} />;
+}
 
 function KindChip({ kind, className }: { kind: KnownKind; className?: string }) {
   return (
@@ -182,11 +194,7 @@ function UnreadDot() {
   return <span className="size-2 shrink-0 rounded-full bg-attention" aria-label="Unread" />;
 }
 
-function KindGlyph({ kind, className }: { kind: KnownKind; className?: string }) {
-  if (kind === "approve") return <ApproveGlyph className={className} />;
-  if (kind === "do") return <HandGlyph className={className} />;
-  return <SplitGlyph className={className} />;
-}
+const FOCUS_RING = "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
 
 function IconButton({
   label,
@@ -194,12 +202,14 @@ function IconButton({
   disabled,
   children,
   pressed,
+  className,
 }: {
   label: string;
   onClick: () => void;
   disabled?: boolean;
   children: ReactNode;
   pressed?: boolean;
+  className?: string;
 }) {
   return (
     <button
@@ -209,189 +219,42 @@ function IconButton({
       aria-pressed={pressed}
       disabled={disabled}
       onClick={onClick}
-      className="grid size-8 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors duration-150 hover:bg-state-hover hover:text-foreground hover:duration-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 aria-pressed:bg-state-active aria-pressed:text-foreground"
-    >
-      {children}
-    </button>
-  );
-}
-
-const PILL =
-  "inline-flex max-w-full items-center gap-1.5 rounded-lg border px-3 py-1.5 text-sm transition-colors duration-150 hover:duration-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50";
-
-function Pill({
-  children,
-  onClick,
-  disabled,
-  suggested,
-  title,
-}: {
-  children: ReactNode;
-  onClick: () => void;
-  disabled?: boolean;
-  suggested?: boolean;
-  title?: string;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={disabled}
-      title={title}
       className={cn(
-        PILL,
-        suggested
-          ? "border-timeline-accent/35 bg-timeline-accent/10 text-foreground hover:bg-timeline-accent/15"
-          : "border-border bg-transparent text-foreground hover:bg-state-hover",
+        "grid size-8 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors duration-150 hover:bg-state-hover hover:text-foreground hover:duration-0 disabled:pointer-events-none disabled:opacity-50 aria-pressed:bg-state-active aria-pressed:text-foreground",
+        FOCUS_RING,
+        className,
       )}
     >
-      <span className="truncate">{children}</span>
-    </button>
-  );
-}
-
-/**
- * A small icon-only tool in a card footer. A disabled tool keeps its pointer
- * events, so its tooltip still says why.
- */
-function ToolButton({
-  label,
-  title,
-  onClick,
-  disabled,
-  pressed,
-  children,
-}: {
-  label: string;
-  title: string;
-  onClick: () => void;
-  disabled?: boolean;
-  pressed?: boolean;
-  children: ReactNode;
-}) {
-  return (
-    <button
-      type="button"
-      aria-label={label}
-      title={title}
-      aria-pressed={pressed}
-      disabled={disabled}
-      onClick={onClick}
-      className="grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors duration-150 enabled:hover:bg-state-hover enabled:hover:text-foreground enabled:hover:duration-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-default disabled:opacity-40 aria-pressed:bg-timeline-accent/10 aria-pressed:text-timeline-accent"
-    >
       {children}
     </button>
   );
 }
 
-const BOX_BUTTON =
-  "inline-flex h-8 items-center rounded-md px-3 text-sm transition-colors duration-150 hover:duration-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50";
+const BUTTON =
+  "inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-md px-3 text-sm transition-colors duration-150 hover:duration-0 disabled:pointer-events-none disabled:opacity-50 " +
+  FOCUS_RING;
+const OUTLINE = "border border-border bg-transparent text-foreground hover:bg-state-hover";
+const PRIMARY = "bg-foreground font-medium text-background hover:bg-foreground/90";
+const QUIET = "text-muted-foreground hover:bg-state-hover hover:text-foreground";
 
-/**
- * A short text box inside a card: the free-text reply and the reject reason.
- * Cmd/Ctrl+Enter sends, Escape cancels. The text stays when the send fails.
- */
-function InlineBox({
-  testId,
-  label,
-  ariaLabel,
-  placeholder,
-  helper,
-  submitLabel,
-  maxLength,
-  busy,
-  focusRequest,
-  onCancel,
-  onSubmit,
-}: {
-  testId: string;
-  label: string;
-  ariaLabel: string;
-  placeholder: string;
-  helper: string;
-  submitLabel: string;
-  maxLength: number;
-  busy: boolean;
-  focusRequest: number;
-  onCancel: () => void;
-  onSubmit: (text: string) => void;
-}) {
-  const [text, setText] = useState("");
-  const inputRef = useRef<HTMLTextAreaElement>(null);
-  const value = text.trim();
-  const canSend = !busy && value !== "";
-
-  // `r` on a card whose box is open already moves the focus back into it.
-  useEffect(() => {
-    inputRef.current?.focus();
-  }, [focusRequest]);
-
-  const send = () => {
-    if (canSend) onSubmit(value);
-  };
-  const onKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      onCancel();
-    } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-      event.preventDefault();
-      send();
-    }
-  };
-
+/** How old a request is, small and muted; the full date shows on hover. */
+function Age({ since, now, className }: { since: number; now: number; className?: string }) {
   return (
-    <div
-      data-testid={testId}
-      className="overflow-hidden rounded-xl border border-border transition-colors duration-150 focus-within:bg-surface-raised focus-within:ring-1 focus-within:ring-ring focus-within:ring-inset"
+    <time
+      dateTime={new Date(since).toISOString()}
+      title={askedTitle(since)}
+      data-testid="home-age"
+      className={cn("shrink-0 text-xs tabular-nums text-muted-foreground", className)}
     >
-      <p className="px-4 pt-3 pb-1.5 text-xs font-medium text-muted-foreground">{label}</p>
-      <textarea
-        ref={inputRef}
-        aria-label={ariaLabel}
-        value={text}
-        rows={2}
-        maxLength={maxLength}
-        autoFocus
-        placeholder={placeholder}
-        onChange={(event) => setText(event.target.value)}
-        onKeyDown={onKeyDown}
-        className="block field-sizing-content min-h-14 w-full resize-y bg-transparent px-4 py-1 text-sm leading-relaxed text-foreground placeholder:text-muted-foreground/80 focus-visible:outline-none"
-      />
-      <div className="flex items-center justify-end gap-3 px-4 pt-1 pb-3">
-        <span className="mr-auto text-[11px] text-muted-foreground">{helper}</span>
-        <button
-          type="button"
-          disabled={busy}
-          onClick={onCancel}
-          className={cn(BOX_BUTTON, "text-foreground hover:bg-state-hover")}
-        >
-          Cancel
-        </button>
-        <button
-          type="button"
-          disabled={!canSend}
-          onClick={send}
-          className={cn(
-            BOX_BUTTON,
-            canSend
-              ? "bg-primary text-primary-foreground hover:bg-primary/90"
-              : "border border-border text-foreground",
-          )}
-        >
-          {submitLabel}
-        </button>
-      </div>
-    </div>
+      {age(since, now)}
+    </time>
   );
 }
 
-/** A short confirmation line at the top of the page, as the Inbox shows. */
+/** A short confirmation line at the top of the page. */
 function Flash({ text, count }: { text: string | null; count: number }) {
   return (
-    <div
-      role="status"
-      className="pointer-events-none absolute inset-x-0 top-4 z-20 flex justify-center px-4"
-    >
+    <div role="status" className="pointer-events-none absolute inset-x-0 top-4 z-30 flex justify-center px-4">
       {text && (
         <p
           key={count}
@@ -406,256 +269,17 @@ function Flash({ text, count }: { text: string | null; count: number }) {
   );
 }
 
-// ---------------------------------------------------------------------------
-// Left column
-
-function Greeting({ now, name }: { now: number; name: string }) {
-  const second = name.trim() || dayLine(now);
-  return (
-    <h1 className="text-4xl font-medium leading-[1.08] tracking-tight text-foreground @lg:text-5xl">
-      <span className="block">{greetingFor(new Date(now).getHours())}</span>
-      <span className="block text-muted-foreground">{second}</span>
-    </h1>
-  );
-}
-
-function SummaryBlock({
-  checked,
-  ready,
-  hint,
-}: {
-  checked: string;
-  ready: string;
-  hint: string | null;
-}) {
-  return (
-    <div className="space-y-3" data-testid="home-summary">
-      <p className="text-base leading-relaxed text-foreground/85 @lg:text-lg">
-        <span className="block">{checked}</span>
-        <span className="block">{ready}</span>
-      </p>
-      {hint && <p className="text-sm leading-relaxed text-muted-foreground">{hint}</p>}
-    </div>
-  );
-}
-
-/** How old a request is, small and muted; the full date shows on hover. */
-function Age({ since, now }: { since: number; now: number }) {
-  return (
-    <time
-      dateTime={new Date(since).toISOString()}
-      title={askedTitle(since)}
-      data-testid="home-age"
-      className="shrink-0 text-xs tabular-nums text-muted-foreground"
-    >
-      {age(since, now)}
-    </time>
-  );
-}
-
-function Checklist({
-  open,
-  recentlyClosed,
-  activeId,
-  now,
-  onSelect,
-}: {
-  open: readonly HomeItem[];
-  recentlyClosed: readonly HomeItem[];
-  activeId: string | null;
-  now: number;
-  onSelect: (item: HomeItem) => void;
-}) {
-  const [showAll, setShowAll] = useState(false);
-  const visible = showAll ? open : open.slice(0, CHECKLIST_LIMIT);
-  if (open.length === 0 && recentlyClosed.length === 0) return null;
-
-  return (
-    <div>
-      <ul className="space-y-0.5" aria-label="Checklist">
-        {recentlyClosed.map((item) => (
-          <li
-            key={item.id}
-            className="flex items-center gap-3 px-2 py-1.5"
-            data-testid="home-checklist-closed"
-          >
-            <span className="grid size-8 shrink-0 place-items-center rounded-full bg-success/10 text-success">
-              <CheckGlyph className="size-3.5" strokeWidth={2.5} />
-            </span>
-            <span className="min-w-0 truncate text-[15px] text-muted-foreground line-through decoration-muted-foreground/60">
-              {item.question}
-            </span>
-          </li>
-        ))}
-        {visible.map((item) => {
-          const kind = kindOf(item);
-          const active = activeId === item.id;
-          return (
-            <li key={item.id}>
-              <button
-                type="button"
-                onClick={() => onSelect(item)}
-                data-testid="home-checklist-item"
-                aria-current={active ? "true" : undefined}
-                className={cn(
-                  "group flex w-full min-w-0 items-center gap-3 rounded-lg px-2 py-1.5 text-left transition-colors duration-150 hover:bg-state-hover hover:duration-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-                  active && "bg-state-active",
-                )}
-              >
-                <KindChip kind={kind} className="size-8" />
-                <span className="min-w-0 flex-1 truncate text-[15px] text-foreground">
-                  {item.question}
-                </span>
-                {item.readAt === null && (
-                  <UnreadDot />
-                )}
-                <Age since={item.createdAt} now={now} />
-              </button>
-            </li>
-          );
-        })}
-      </ul>
-      {open.length > CHECKLIST_LIMIT && (
-        <button
-          type="button"
-          onClick={() => setShowAll((value) => !value)}
-          aria-expanded={showAll}
-          className="mt-3 inline-flex items-center gap-1.5 rounded-full border border-border px-3 py-1 text-sm text-muted-foreground transition-colors duration-150 hover:bg-state-hover hover:text-foreground hover:duration-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-        >
-          <ChevronDownGlyph
-            className={cn("size-3.5 transition-transform", showAll && "rotate-180")}
-          />
-          {showAll ? "Show less" : `Show all ${open.length}`}
-        </button>
-      )}
-    </div>
-  );
-}
-
-function MovingList({
-  threads,
-  projectNames,
-  now,
-  status,
-  onSideChat,
-}: {
-  threads: readonly PluginSidebarThread[];
-  projectNames: ReadonlyMap<string, string>;
-  now: number;
-  status: "error" | "loading" | "ready";
-  onSideChat: (threadId: string, title: string) => void;
-}) {
-  const navigate = useBbNavigate();
-  const [showAll, setShowAll] = useState(false);
-  const visible = showAll ? threads : threads.slice(0, MOVING_LIMIT);
-
-  return (
-    <section aria-labelledby="home-moving-heading" data-testid="home-moving">
-      <div className="mb-2 flex items-baseline justify-between gap-3">
-        <h2
-          id="home-moving-heading"
-          className="flex items-center gap-2 text-sm font-medium text-muted-foreground"
-        >
-          {threads.length > 0 && (
-            <span className="relative flex size-2" aria-hidden="true">
-              <span className="absolute inline-flex size-full rounded-full bg-success/50 motion-safe:animate-ping" />
-              <span className="relative inline-flex size-2 rounded-full bg-success" />
-            </span>
-          )}
-          Moving
-        </h2>
-        {threads.length > 0 && (
-          <span className="text-xs tabular-nums text-muted-foreground">{threads.length}</span>
-        )}
-      </div>
-      {status === "loading" && threads.length === 0 ? (
-        <p className="text-sm text-muted-foreground">Looking for running threads…</p>
-      ) : threads.length === 0 ? (
-        <p className="text-sm text-muted-foreground">Nothing is running right now.</p>
-      ) : (
-        <ul className="-mx-2 space-y-0.5">
-          {visible.map((thread) => {
-            const project = projectNames.get(thread.projectId) ?? null;
-            const since = thread.experimental_statusChangedAt || thread.updatedAt;
-            return (
-              <li key={thread.id} className="group relative">
-                <button
-                  type="button"
-                  onClick={() => navigate.toThread(thread.id)}
-                  data-testid="home-moving-thread"
-                  title={thread.indicatorLabel ?? "Running"}
-                  className="flex w-full min-w-0 items-center gap-3 rounded-lg px-2 py-1.5 text-left transition-colors duration-150 hover:bg-state-hover hover:duration-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                >
-                  <span className="grid size-5 shrink-0 place-items-center text-muted-foreground">
-                    {thread.indicator !== "none" ? (
-                      <ThreadStatusGlyph indicator={thread.indicator} size="compact" />
-                    ) : (
-                      <span className="size-1.5 rounded-full bg-success motion-safe:animate-pulse" />
-                    )}
-                  </span>
-                  <span className="min-w-0 flex-1 truncate text-[15px] text-foreground">
-                    {thread.displayTitle}
-                    {project && (
-                      <span className="ml-2 text-sm text-muted-foreground">{project}</span>
-                    )}
-                  </span>
-                  <span className="shrink-0 text-xs tabular-nums text-muted-foreground transition-opacity group-focus-within:opacity-0 group-hover:opacity-0">
-                    {elapsed(since, now)}
-                  </span>
-                </button>
-                {/* Over the elapsed time; shows on hover or keyboard focus. */}
-                <button
-                  type="button"
-                  title="Open in side panel"
-                  aria-label={`Open ${thread.displayTitle} in the side panel`}
-                  data-testid="home-moving-side-chat"
-                  onClick={() => onSideChat(thread.id, thread.displayTitle)}
-                  className="absolute top-1/2 right-1 grid size-7 -translate-y-1/2 place-items-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:bg-state-hover hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring group-hover:opacity-100"
-                >
-                  <PanelRightGlyph className="size-4" />
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-      )}
-      {threads.length > MOVING_LIMIT && (
-        <button
-          type="button"
-          onClick={() => setShowAll((value) => !value)}
-          className="mt-2 text-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
-        >
-          {showAll ? "Show less" : `+${threads.length - MOVING_LIMIT} more`}
-        </button>
-      )}
-    </section>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Right column
-
-function SnoozeMenu({
-  now,
-  disabled,
-  onPick,
-}: {
-  now: number;
-  disabled: boolean;
-  onPick: (until: number, label: string) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const rootRef = useRef<HTMLDivElement>(null);
-
+/** Closes a popover on a click outside it or on Escape. */
+function useDismiss(open: boolean, close: () => void, rootRef: RefObject<HTMLElement | null>) {
   useEffect(() => {
     if (!open) return;
     const onPointer = (event: PointerEvent) => {
-      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
+      if (!rootRef.current?.contains(event.target as Node)) close();
     };
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
-        setOpen(false);
+        close();
       }
     };
     document.addEventListener("pointerdown", onPointer);
@@ -664,123 +288,469 @@ function SnoozeMenu({
       document.removeEventListener("pointerdown", onPointer);
       document.removeEventListener("keydown", onKey);
     };
-  }, [open]);
+  }, [open, close, rootRef]);
+}
 
+const MENU = "absolute z-20 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg";
+const MENU_ITEM =
+  "flex w-full items-center justify-between gap-3 rounded-md px-2.5 py-1.5 text-left text-sm hover:bg-state-hover focus-visible:bg-state-hover focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50";
+
+/** A button that opens a menu. `children` gets a function that closes it. */
+function MenuButton({
+  label,
+  icon,
+  menuLabel,
+  disabled,
+  align = "left",
+  trigger,
+  children,
+}: {
+  label: string;
+  icon?: ReactNode;
+  menuLabel: string;
+  disabled?: boolean;
+  align?: "left" | "right";
+  /** A custom trigger look; the icon button by default. */
+  trigger?: (props: { open: boolean; toggle: () => void }) => ReactNode;
+  children: (close: () => void) => ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const close = useCallback(() => setOpen(false), []);
+  useDismiss(open, close, rootRef);
+  const toggle = () => setOpen((value) => !value);
   return (
     <div ref={rootRef} className="relative">
-      <IconButton
-        label="Snooze"
-        pressed={open}
-        disabled={disabled}
-        onClick={() => setOpen((value) => !value)}
-      >
-        <BellGlyph className="size-4" />
-      </IconButton>
+      {trigger ? (
+        trigger({ open, toggle })
+      ) : (
+        <IconButton label={label} pressed={open} disabled={disabled} onClick={toggle}>
+          {icon}
+        </IconButton>
+      )}
       {open && (
         <div
           role="menu"
-          aria-label="Snooze until"
-          className="absolute right-0 top-9 z-20 w-48 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg"
+          aria-label={menuLabel}
+          className={cn(MENU, "top-9 w-56", align === "right" ? "right-0" : "left-0")}
         >
-          {snoozeChoices(now).map((choice) => (
-            <button
-              key={choice.label}
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setOpen(false);
-                onPick(choice.until, choice.label);
-              }}
-              className="flex w-full items-center justify-between gap-3 rounded-md px-2.5 py-1.5 text-left text-sm hover:bg-state-hover focus-visible:bg-state-hover focus-visible:outline-none"
-            >
-              {choice.label}
-              <span className="text-xs text-muted-foreground">
-                {new Date(choice.until).toLocaleString(DATE_LOCALE, {
-                  weekday: "short",
-                  hour: "2-digit",
-                  minute: "2-digit",
-                })}
-              </span>
-            </button>
-          ))}
+          {children(close)}
         </div>
       )}
     </div>
   );
 }
 
-type BoxMode = "reply" | "reject";
+function SnoozeItems({ now, close, onPick }: { now: number; close: () => void; onPick: (until: number) => void }) {
+  return (
+    <>
+      {snoozeChoices(now).map((choice) => (
+        <button
+          key={choice.label}
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            close();
+            onPick(choice.until);
+          }}
+          className={MENU_ITEM}
+        >
+          {choice.label}
+          <span className="text-xs text-muted-foreground">
+            {new Date(choice.until).toLocaleString(DATE_LOCALE, {
+              weekday: "short",
+              hour: "2-digit",
+              minute: "2-digit",
+            })}
+          </span>
+        </button>
+      ))}
+    </>
+  );
+}
 
-/** One write from a card. `closes` puts the item in the closed list. */
+/**
+ * A short text box: the Steer text and the "Don't show again" reason.
+ * Cmd/Ctrl+Enter sends, Escape cancels. The text stays when the send fails.
+ */
+function TextBox({
+  testId,
+  label,
+  ariaLabel,
+  placeholder,
+  submitLabel,
+  maxLength,
+  busy,
+  focusRequest,
+  danger,
+  onCancel,
+  onSubmit,
+}: {
+  testId: string;
+  label: string;
+  ariaLabel: string;
+  placeholder: string;
+  submitLabel: string;
+  maxLength: number;
+  busy: boolean;
+  focusRequest: number;
+  danger?: boolean;
+  onCancel: () => void;
+  onSubmit: (text: string) => Promise<boolean>;
+}) {
+  const [text, setText] = useState("");
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const value = text.trim();
+  const canSend = !busy && value !== "";
+
+  // `r` on a card whose box is open already moves the focus back into it.
+  useEffect(() => {
+    inputRef.current?.focus();
+  }, [focusRequest]);
+
+  const send = async () => {
+    if (canSend && (await onSubmit(value))) setText("");
+  };
+  const onKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      onCancel();
+    } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+      event.preventDefault();
+      void send();
+    }
+  };
+
+  return (
+    <div
+      data-testid={testId}
+      className="overflow-hidden rounded-xl border border-border transition-colors duration-150 focus-within:ring-1 focus-within:ring-ring focus-within:ring-inset"
+    >
+      <p className="px-4 pt-3 pb-1 text-xs text-muted-foreground">{label}</p>
+      <textarea
+        ref={inputRef}
+        aria-label={ariaLabel}
+        value={text}
+        rows={2}
+        maxLength={maxLength}
+        autoFocus
+        placeholder={placeholder}
+        onChange={(event) => setText(event.target.value)}
+        onKeyDown={onKeyDown}
+        className="block field-sizing-content min-h-14 w-full resize-y bg-transparent px-4 py-1 text-sm leading-relaxed text-foreground placeholder:text-muted-foreground/80 focus-visible:outline-none"
+      />
+      <div className="flex items-center justify-end gap-2 px-4 pt-1 pb-3">
+        <span className="mr-auto text-[11px] text-muted-foreground">⌘↵ sends · Esc closes</span>
+        <button type="button" disabled={busy} onClick={onCancel} className={cn(BUTTON, QUIET)}>
+          Cancel
+        </button>
+        <button
+          type="button"
+          disabled={!canSend}
+          onClick={() => void send()}
+          className={cn(BUTTON, danger ? "bg-destructive text-destructive-foreground hover:bg-destructive/90" : PRIMARY)}
+        >
+          {submitLabel}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Card content
+
+/**
+ * The options as a radio list. The recommended one is selected at first; the
+ * primary button sends the selected one.
+ */
+function ChoiceList({
+  item,
+  choices,
+  selected,
+  disabled,
+  onSelect,
+}: {
+  item: HomeItem;
+  choices: CardChoices;
+  selected: number | null;
+  disabled: boolean;
+  onSelect: (index: number) => void;
+}) {
+  if (choices.options.length === 0) return null;
+  return (
+    <div role="radiogroup" aria-label={item.question} className="flex flex-col gap-2" data-testid="home-options">
+      {choices.options.map((option, index) => {
+        const checked = selected === index;
+        return (
+          <button
+            key={index}
+            type="button"
+            role="radio"
+            aria-checked={checked}
+            disabled={disabled}
+            onClick={() => onSelect(index)}
+            className={cn(
+              "flex w-full items-start gap-3 rounded-lg border px-3.5 py-[13px] text-left transition-colors duration-150 hover:duration-0 disabled:opacity-60",
+              FOCUS_RING,
+              checked
+                ? "border-timeline-accent bg-timeline-accent/5"
+                : "border-border hover:bg-state-hover",
+            )}
+          >
+            <span
+              aria-hidden
+              className={cn(
+                "mt-0.5 grid size-4 shrink-0 place-items-center rounded-full border",
+                checked ? "border-timeline-accent bg-timeline-accent" : "border-muted-foreground/60",
+              )}
+            >
+              {checked && <span className="size-1.5 rounded-full bg-background" />}
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="flex flex-wrap items-center gap-2 text-sm text-foreground">
+                <span className="min-w-0 break-words">{option.label}</span>
+                {option.recommended && (
+                  <span className="rounded bg-success/10 px-1.5 py-px text-[11px] font-medium text-success">
+                    Recommended
+                  </span>
+                )}
+              </span>
+              {option.does && (
+                <span className="mt-1 block text-[13px] leading-relaxed text-muted-foreground">{option.does}</span>
+              )}
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/** The selected option of an item; it starts at the recommended one. */
+function useSelection(item: HomeItem, choices: CardChoices) {
+  const [selected, setSelected] = useState<number | null>(choices.preselected);
+  // A new ask can change the options: start again from the recommendation.
+  const signature = `${item.id}:${item.lastAskedAt}`;
+  const last = useRef(signature);
+  if (last.current !== signature) {
+    last.current = signature;
+    setSelected(choices.preselected);
+  }
+  return [selected, setSelected] as const;
+}
+
+/** The passage of the agent message the ask came from, with a link to it. */
+function SourcePassage({ item, now, onOpen }: { item: HomeItem; now: number; onOpen: () => void }) {
+  if (!item.excerpt) return null;
+  return (
+    <figure className="space-y-2" data-testid="home-excerpt">
+      <blockquote className="line-clamp-[10] whitespace-pre-line border-l-2 border-border pl-3.5 text-[13px] leading-relaxed text-muted-foreground">
+        {item.excerpt}
+      </blockquote>
+      <figcaption>
+        <button
+          type="button"
+          onClick={onOpen}
+          className={cn(
+            "inline-flex items-center gap-1 rounded text-xs text-muted-foreground/80 hover:text-foreground",
+            FOCUS_RING,
+          )}
+        >
+          From the agent's message · {age(item.createdAt, now)} ago
+          <ArrowUpRightGlyph className="size-3" />
+        </button>
+      </figcaption>
+    </figure>
+  );
+}
+
+function Summary({ item }: { item: HomeItem }) {
+  const text = describe(item);
+  if (!text) return null;
+  return (
+    <div className="flex gap-3">
+      <SparkleGlyph className="mt-1 size-3.5 shrink-0 text-muted-foreground" />
+      <p className="line-clamp-3 min-w-0 text-sm leading-relaxed text-foreground/90" data-testid="home-summary">
+        {text}
+      </p>
+    </div>
+  );
+}
+
+function Breadcrumb({ item, className }: { item: HomeItem; className?: string }) {
+  const crumbs = breadcrumb(item);
+  if (crumbs.length === 0) return null;
+  return (
+    <p className={cn("flex min-w-0 items-center gap-1 text-xs text-muted-foreground", className)}>
+      {crumbs.map((crumb, index) => (
+        <span key={index} className="flex min-w-0 items-center gap-1">
+          {index > 0 && <ChevronRightGlyph className="size-3 shrink-0" />}
+          <span className="truncate">{crumb}</span>
+        </span>
+      ))}
+    </p>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Actions
+
+/** What a write does to the item on this page. */
+type Effect = "close" | "snooze" | "stay";
+
 interface Step {
-  closes: boolean;
+  effect: Effect;
   call: () => Promise<unknown>;
   failure: string;
   /** A confirmation line to show on success. */
   flash?: string;
 }
 
-interface CardControls {
-  run: (item: HomeItem, step: Step) => Promise<void>;
-  activate: (id: string) => void;
-  toggleBox: (id: string, mode: BoxMode) => void;
-  closeBox: () => void;
+/** The writes a card or the focus view makes. Each resolves to success. */
+interface ItemActions {
+  answer: (item: HomeItem, input: AnswerInput) => Promise<boolean>;
+  primary: (item: HomeItem, action: PrimaryAction) => Promise<boolean>;
+  /** Done: "Mark done" on a to-do, else close without a message. */
+  done: (item: HomeItem) => Promise<boolean>;
+  archive: (item: HomeItem) => Promise<boolean>;
+  snooze: (item: HomeItem, until: number) => Promise<boolean>;
+  steer: (item: HomeItem, text: string) => Promise<boolean>;
+  reject: (item: HomeItem, reason: string) => Promise<boolean>;
+  hand: (item: HomeItem) => Promise<boolean>;
   openThread: (item: HomeItem) => void;
   openSideChat: (item: HomeItem) => void;
-  openThreadInbox: (item: HomeItem) => void;
 }
+
+function tomorrowMorning(now: number): number {
+  return snoozeChoices(now).find((choice) => choice.label === "Tomorrow morning")!.until;
+}
+
+/** The rare actions: snooze until tomorrow, open, hand, and "Don't show again". */
+function MoreItems({
+  item,
+  now,
+  close,
+  actions,
+  onReject,
+}: {
+  item: HomeItem;
+  now: number;
+  close: () => void;
+  actions: ItemActions;
+  onReject: () => void;
+}) {
+  const pick = (action: () => void) => () => {
+    close();
+    action();
+  };
+  return (
+    <>
+      {item.status === "open" && (
+        <button
+          type="button"
+          role="menuitem"
+          className={MENU_ITEM}
+          onClick={pick(() => void actions.snooze(item, tomorrowMorning(now)))}
+        >
+          Snooze until tomorrow <kbd className="text-xs text-muted-foreground">S</kbd>
+        </button>
+      )}
+      <button type="button" role="menuitem" className={MENU_ITEM} onClick={pick(() => actions.openSideChat(item))}>
+        Open chat beside <kbd className="text-xs text-muted-foreground">P</kbd>
+      </button>
+      <button type="button" role="menuitem" className={MENU_ITEM} onClick={pick(() => actions.openThread(item))}>
+        Open thread <kbd className="text-xs text-muted-foreground">O</kbd>
+      </button>
+      <button type="button" role="menuitem" className={MENU_ITEM} onClick={pick(() => void actions.hand(item))}>
+        Hand to parent thread
+      </button>
+      <div role="separator" className="my-1 h-px bg-border" />
+      <button
+        type="button"
+        role="menuitem"
+        className={cn(MENU_ITEM, "text-destructive")}
+        onClick={pick(onReject)}
+      >
+        Don't show again
+      </button>
+    </>
+  );
+}
+
+type BoxMode = "steer" | "reject";
+
+function steerLabel(item: HomeItem): string {
+  return `Sends to “${item.threadTitle ?? "the thread"}”. The item stays open.`;
+}
+
+function RejectBox({
+  item,
+  busy,
+  focus,
+  actions,
+  onClose,
+}: {
+  item: HomeItem;
+  busy: boolean;
+  focus: number;
+  actions: ItemActions;
+  onClose: () => void;
+}) {
+  return (
+    <TextBox
+      testId="home-reject-box"
+      label={
+        item.source === "detected"
+          ? "Why should this not show here? Detection learns from the reason."
+          : "Why should this not show here? The agent and detection learn from the reason."
+      }
+      ariaLabel="Reason"
+      placeholder="For example: a status report, not a question for me"
+      submitLabel="Don't show again"
+      maxLength={REJECT_REASON_MAX}
+      busy={busy}
+      focusRequest={focus}
+      danger
+      onCancel={onClose}
+      onSubmit={(reason) => actions.reject(item, reason)}
+    />
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Home: cards
 
 function ItemCard({
   item,
-  rpc,
   now,
   active,
   busy,
   box,
-  controls,
+  actions,
+  onActivate,
+  onFocusView,
+  onToggleBox,
+  onCloseBox,
   registerRef,
 }: {
   item: HomeItem;
-  rpc: HomeRpc;
   now: number;
   active: boolean;
   busy: boolean;
   box: { mode: BoxMode; focus: number } | null;
-  controls: CardControls;
+  actions: ItemActions;
+  onActivate: () => void;
+  onFocusView: () => void;
+  onToggleBox: (mode: BoxMode) => void;
+  onCloseBox: () => void;
   registerRef: (id: string, element: HTMLElement | null) => void;
 }) {
   const kind = kindOf(item);
-  const crumbs = breadcrumb(item);
-  const description = describe(item);
-  const actions = actionsFor(item);
+  const choices = useMemo(() => choicesFor(item), [item]);
+  const [selected, setSelected] = useSelection(item, choices);
+  const primary = primaryFor(choices, selected);
   const unread = item.readAt === null;
-  const replies = canReply(item);
-  const { run } = controls;
-
-  const answer = (input: AnswerInput, failure = "Could not send the answer") =>
-    run(item, { closes: true, call: () => rpc.call("home_answer", { id: item.id, ...input }), failure });
-
-  const act = (action: CardAction) =>
-    action.type === "done"
-      ? run(item, {
-          closes: true,
-          call: () => rpc.call("home_done", { id: item.id }),
-          failure: "Could not mark it done",
-        })
-      : answer(action.input);
-
-  const reply = (text: string) => {
-    const input = replyInput(item, text);
-    if (input) void answer(input, "Could not send the reply");
-  };
-
-  const reject = (reason: string) =>
-    void run(item, {
-      closes: true,
-      call: () => rpc.call("home_reject", { id: item.id, reason }),
-      failure: "Could not reject it",
-      flash: "Rejected; the inbox learns from the reason",
-    });
 
   return (
     <article
@@ -791,201 +761,202 @@ function ItemCard({
       aria-busy={busy}
       aria-current={active ? "true" : undefined}
       aria-label={item.question}
-      onPointerDown={() => controls.activate(item.id)}
-      onFocus={() => controls.activate(item.id)}
+      onPointerDown={onActivate}
+      onFocus={onActivate}
       className={cn(
-        "scroll-mt-6 overflow-hidden rounded-xl border bg-card text-card-foreground transition-[border-color,box-shadow] duration-200",
-        active
-          ? "border-timeline-accent/50 ring-2 ring-timeline-accent/30"
-          : "border-border hover:border-foreground/20",
+        "scroll-mt-6 overflow-visible rounded-xl border bg-card text-card-foreground transition-[border-color,box-shadow] duration-200",
+        active ? "border-timeline-accent/50 ring-2 ring-timeline-accent/25" : "border-border",
         busy && "opacity-70",
       )}
     >
-      <header className="flex items-center gap-3 border-b border-border bg-muted/40 py-3 pl-6 pr-3">
-        <KindChip kind={kind} className="size-7" />
-        <h3 className="min-w-0 flex-1 text-[15px] font-medium leading-snug text-foreground">
-          {item.question}
-        </h3>
-        {unread && <UnreadDot />}
-        <Age since={item.createdAt} now={now} />
-        <div className="-my-1 flex shrink-0 items-center">
-          <SnoozeMenu
-            now={now}
-            disabled={busy}
-            onPick={(until) =>
-              void run(item, {
-                closes: false,
-                call: () => rpc.call("home_snooze", { id: item.id, until }),
-                failure: "Could not snooze it",
-              })
-            }
-          />
-          {kind === "do" && (
-            <IconButton
-              label="Mark done"
-              disabled={busy}
-              onClick={() =>
-                void run(item, {
-                  closes: true,
-                  call: () => rpc.call("home_done", { id: item.id }),
-                  failure: "Could not mark it done",
-                })
-              }
-            >
-              <CheckGlyph className="size-4" />
-            </IconButton>
-          )}
-          <IconButton
-            label="Reject (not an inbox item)"
-            pressed={box?.mode === "reject"}
-            disabled={busy}
-            onClick={() => controls.toggleBox(item.id, "reject")}
-          >
-            <BanGlyph className="size-4" />
-          </IconButton>
-          <IconButton
-            label="Dismiss"
-            disabled={busy}
-            onClick={() =>
-              void run(item, {
-                closes: true,
-                call: () => rpc.call("home_dismiss", { id: item.id }),
-                failure: "Could not dismiss it",
-              })
-            }
-          >
-            <XGlyph className="size-4" />
-          </IconButton>
-        </div>
-      </header>
-      <div className="space-y-3.5 px-6 py-5">
-        {crumbs.length > 0 && (
-          <p className="flex min-w-0 items-center gap-1.5 text-sm text-foreground/90">
-            {crumbs.map((crumb, index) => (
-              <span key={index} className="flex min-w-0 items-center gap-1.5">
-                {index > 0 && (
-                  <ChevronRightGlyph className="size-3.5 shrink-0 text-muted-foreground" />
-                )}
-                <span className="truncate">{crumb}</span>
-              </span>
-            ))}
-          </p>
-        )}
-        {description && (
-          <p className="line-clamp-3 text-sm leading-relaxed text-muted-foreground">
-            {description}
-          </p>
-        )}
-        {/* Answers on the left get the room; the chat tools sit small on the right. */}
-        <div className="flex items-end justify-between gap-4 pt-1.5">
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-            {actions.map((action, index) => (
-              <Pill
-                key={`${action.type}-${index}`}
-                suggested={action.suggested}
-                disabled={busy}
-                title={action.suggested ? "Suggested" : undefined}
-                onClick={() => void act(action)}
+      <header className="flex items-center gap-3.5 border-b border-border px-[18px] py-3.5 @xl:px-6 @xl:py-[18px]">
+        <KindChip kind={kind} className="size-8" />
+        <div className="min-w-0 flex-1">
+          <div className="flex min-w-0 items-center gap-2">
+            {unread && <UnreadDot />}
+            <h3 className="min-w-0 text-[15px] font-medium leading-snug text-foreground">
+              <button
+                type="button"
+                onClick={onFocusView}
+                className={cn("rounded text-left hover:underline hover:underline-offset-4", FOCUS_RING)}
+                data-testid="home-card-title"
               >
-                {action.label}
-              </Pill>
-            ))}
+                {item.question}
+              </button>
+            </h3>
           </div>
-          <div className="flex shrink-0 items-center gap-0.5 self-end" data-testid="home-card-tools">
-            <ToolButton
-              label="Reply"
-              title={replies ? "Reply (r)" : "Reply in side chat for multi-question cards"}
-              pressed={box?.mode === "reply"}
-              disabled={busy || !replies}
-              onClick={() => controls.toggleBox(item.id, "reply")}
-            >
-              <ReplyGlyph className="size-3.5" />
-            </ToolButton>
-            <ToolButton
-              label="Side chat"
-              title="Side chat (p)"
-              disabled={busy}
-              onClick={() => controls.openSideChat(item)}
-            >
-              <PanelRightGlyph className="size-3.5" />
-            </ToolButton>
-            <ToolButton
-              label="Thread inbox"
-              title="Thread inbox: every item of this thread, with all actions"
-              disabled={busy}
-              onClick={() => controls.openThreadInbox(item)}
-            >
-              <TrayGlyph className="size-3.5" />
-            </ToolButton>
-            <ToolButton
-              label="Open chat"
-              title="Open chat (o)"
-              disabled={busy}
-              onClick={() => controls.openThread(item)}
-            >
-              <ArrowUpRightGlyph className="size-3.5" />
-            </ToolButton>
-          </div>
+          <Breadcrumb item={item} className="mt-0.5" />
         </div>
-        {box?.mode === "reply" && replies && (
-          <InlineBox
-            testId="home-reply-box"
-            label="Reply to the agent"
-            ariaLabel="Reply"
-            placeholder="Write your answer…"
-            helper="The agent gets your text as the answer."
+        <Age since={item.lastAskedAt} now={now} />
+        <IconButton label="Open in focus view" onClick={onFocusView} className="-mr-2 size-7">
+          <ChevronRightGlyph className="size-4" />
+        </IconButton>
+      </header>
+      <div className="flex flex-col gap-3.5 px-[18px] pt-4 pb-5 @xl:gap-[18px] @xl:px-6 @xl:pt-5 @xl:pb-6">
+        <Summary item={item} />
+        <ChoiceList item={item} choices={choices} selected={selected} disabled={busy} onSelect={setSelected} />
+        {choices.options.length === 0 && (
+          <SourcePassage item={item} now={now} onOpen={() => actions.openThread(item)} />
+        )}
+        {box?.mode === "steer" && (
+          <TextBox
+            testId="home-steer-box"
+            label={steerLabel(item)}
+            ariaLabel="Steer"
+            placeholder="Write to the agent…"
             submitLabel="Send"
-            maxLength={REPLY_MAX}
+            maxLength={STEER_MAX}
             busy={busy}
             focusRequest={box.focus}
-            onCancel={controls.closeBox}
-            onSubmit={reply}
+            onCancel={onCloseBox}
+            onSubmit={async (text) => {
+              const ok = await actions.steer(item, text);
+              if (ok) onCloseBox();
+              return ok;
+            }}
           />
         )}
         {box?.mode === "reject" && (
-          <InlineBox
-            testId="home-reject-box"
-            label="Why should this not be in the inbox?"
-            ariaLabel="Reason to reject"
-            placeholder="For example: a status report, not a question for me"
-            helper={
-              item.source === "detected"
-                ? "Detection learns from the reason."
-                : "The agent and detection learn from the reason."
-            }
-            submitLabel="Reject"
-            maxLength={REJECT_REASON_MAX}
-            busy={busy}
-            focusRequest={box.focus}
-            onCancel={controls.closeBox}
-            onSubmit={reject}
-          />
+          <RejectBox item={item} busy={busy} focus={box.focus} actions={actions} onClose={onCloseBox} />
         )}
       </div>
+      <footer
+        className="flex flex-col gap-2 border-t border-border px-[18px] py-3.5 @xl:flex-row-reverse @xl:items-center @xl:px-6"
+        data-testid="home-card-actions"
+      >
+        {primary && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void actions.primary(item, primary)}
+            className={cn(BUTTON, PRIMARY, "w-full @xl:w-auto")}
+            data-testid="home-primary"
+          >
+            <span className="truncate">{primary.label}</span>
+          </button>
+        )}
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <MenuButton
+            label="Snooze"
+            menuLabel="Snooze until"
+            icon={<AlarmGlyph className="size-4" />}
+            disabled={busy}
+          >
+            {(close) => (
+              <SnoozeItems now={now} close={close} onPick={(until) => void actions.snooze(item, until)} />
+            )}
+          </MenuButton>
+          <MenuButton label="More" menuLabel="More actions" icon={<EllipsisGlyph className="size-4" />} disabled={busy}>
+            {(close) => (
+              <MoreItems item={item} now={now} close={close} actions={actions} onReject={() => onToggleBox("reject")} />
+            )}
+          </MenuButton>
+          <span className="flex-1" />
+          {kind !== "do" && (
+            <button type="button" disabled={busy} onClick={() => void actions.done(item)} className={cn(BUTTON, OUTLINE)}>
+              <CheckGlyph className="size-3.5" />
+              Done
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={busy}
+            aria-pressed={box?.mode === "steer"}
+            onClick={() => onToggleBox("steer")}
+            className={cn(BUTTON, OUTLINE, "aria-pressed:bg-state-active")}
+          >
+            <MessageGlyph className="size-3.5" />
+            Steer
+          </button>
+        </div>
+      </footer>
     </article>
   );
 }
 
-function EmptyCards() {
-  return (
-    <div
-      className="rounded-xl border border-dashed border-border px-6 py-10 text-center"
-      data-testid="home-empty"
+function Tabs({
+  tabs,
+  current,
+  snoozedCount,
+  snoozedOpen,
+  onPick,
+  onToggleSnoozed,
+}: {
+  tabs: ProjectTab[];
+  current: string;
+  snoozedCount: number;
+  snoozedOpen: boolean;
+  onPick: (key: string) => void;
+  onToggleSnoozed: () => void;
+}) {
+  const shown = tabs.slice(0, TAB_LIMIT + 1);
+  const rest = tabs.slice(TAB_LIMIT + 1);
+  const restCurrent = rest.find((tab) => tab.key === current) ?? null;
+  const tabButton = (tab: ProjectTab) => (
+    <button
+      key={tab.key}
+      type="button"
+      role="tab"
+      aria-selected={tab.key === current}
+      onClick={() => onPick(tab.key)}
+      className={cn(
+        "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-sm transition-colors duration-150 hover:duration-0",
+        FOCUS_RING,
+        tab.key === current
+          ? "border border-border bg-muted/60 font-medium text-foreground"
+          : "text-muted-foreground hover:text-foreground",
+      )}
     >
-      <CircleCheckGlyph className="mx-auto size-6 text-success" />
-      <p className="mt-3 text-[15px] font-medium text-foreground">You are all caught up</p>
-      <p className="mx-auto mt-1 max-w-sm text-sm leading-relaxed text-muted-foreground">
-        New asks from your threads show here as cards.
-      </p>
+      {tab.label}
+      <span className="text-xs tabular-nums text-muted-foreground">{tab.count}</span>
+    </button>
+  );
+  return (
+    <div className="flex items-center gap-2" data-testid="home-tabs">
+      <div role="tablist" aria-label="Projects" className="flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none]">
+        {shown.map(tabButton)}
+        {restCurrent && tabButton(restCurrent)}
+      </div>
+      {rest.length > 0 && (
+        <MenuButton label="More projects" menuLabel="More projects" icon={<EllipsisGlyph className="size-4" />}>
+          {(close) =>
+            rest.map((tab) => (
+              <button
+                key={tab.key}
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  close();
+                  onPick(tab.key);
+                }}
+                className={MENU_ITEM}
+              >
+                <span className="truncate">{tab.label}</span>
+                <span className="text-xs tabular-nums text-muted-foreground">{tab.count}</span>
+              </button>
+            ))
+          }
+        </MenuButton>
+      )}
+      <span className="flex-1" />
+      {snoozedCount > 0 && (
+        <button
+          type="button"
+          aria-expanded={snoozedOpen}
+          onClick={onToggleSnoozed}
+          className={cn("inline-flex shrink-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-xs", QUIET)}
+          data-testid="home-snoozed-link"
+        >
+          <AlarmGlyph className="size-3.5" />
+          {snoozedCount} snoozed
+        </button>
+      )}
     </div>
   );
 }
 
-/**
- * The snoozed items, under the cards: collapsed to one quiet line until the
- * user opens it. Each row says when it wakes, and can wake it now.
- */
-function SnoozedGroup({
+/** The snoozed items, under the tabs while the "N snoozed" link is open. */
+function SnoozedList({
   items,
   now,
   busyIds,
@@ -998,129 +969,492 @@ function SnoozedGroup({
   onWake: (item: HomeItem) => void;
   onOpen: (item: HomeItem) => void;
 }) {
-  const [open, setOpen] = useState(false);
   if (items.length === 0) return null;
   return (
-    <section className="pt-2" data-testid="home-snoozed">
-      <button
-        type="button"
-        onClick={() => setOpen((value) => !value)}
-        aria-expanded={open}
-        className="inline-flex items-center gap-1.5 rounded-md px-1 py-0.5 text-sm text-muted-foreground transition-colors duration-150 hover:text-foreground hover:duration-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-      >
-        <ChevronDownGlyph className={cn("size-3.5 transition-transform", !open && "-rotate-90")} />
-        <BellGlyph className="size-3.5" />
-        Snoozed ({items.length})
-      </button>
-      {open && (
-        <ul className="mt-2 divide-y divide-border rounded-xl border border-border" aria-label="Snoozed items">
-          {items.map((item) => {
-            const busy = busyIds.has(item.id);
-            const crumbs = breadcrumb(item);
-            return (
-              <li
-                key={item.id}
-                className={cn("flex items-center gap-3 py-2.5 pl-4 pr-2", busy && "opacity-70")}
-                data-testid="home-snoozed-item"
-                aria-busy={busy}
-              >
-                <KindChip kind={kindOf(item)} className="size-7" />
-                <button
-                  type="button"
-                  onClick={() => onOpen(item)}
-                  title="Thread inbox"
-                  className="min-w-0 flex-1 rounded-md text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                >
-                  <span className="block truncate text-sm text-foreground">{item.question}</span>
-                  {crumbs.length > 0 && (
-                    <span className="block truncate text-xs text-muted-foreground">
-                      {crumbs.join(" › ")}
-                    </span>
-                  )}
-                </button>
-                {item.snoozedUntil !== null && (
-                  <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
-                    wakes {wakeLabel(item.snoozedUntil, now)}
-                  </span>
-                )}
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => onWake(item)}
-                  className="h-7 shrink-0 rounded-md px-2.5 text-xs text-foreground transition-colors duration-150 hover:bg-state-hover hover:duration-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
-                >
-                  Wake now
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-      )}
-    </section>
+    <ul className="divide-y divide-border rounded-xl border border-border" aria-label="Snoozed items" data-testid="home-snoozed">
+      {items.map((item) => {
+        const busy = busyIds.has(item.id);
+        return (
+          <li
+            key={item.id}
+            className={cn("flex items-center gap-3 py-2.5 pl-4 pr-2", busy && "opacity-70")}
+            data-testid="home-snoozed-item"
+            aria-busy={busy}
+          >
+            <KindChip kind={kindOf(item)} className="size-7" />
+            <button
+              type="button"
+              onClick={() => onOpen(item)}
+              className={cn("min-w-0 flex-1 rounded-md text-left", FOCUS_RING)}
+            >
+              <span className="block truncate text-sm text-foreground">{item.question}</span>
+              <span className="block truncate text-xs text-muted-foreground">{breadcrumb(item).join(" › ")}</span>
+            </button>
+            {item.snoozedUntil !== null && (
+              <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                wakes {wakeLabel(item.snoozedUntil, now)}
+              </span>
+            )}
+            <button type="button" disabled={busy} onClick={() => onWake(item)} className={cn(BUTTON, QUIET, "h-7 text-xs")}>
+              Wake now
+            </button>
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 
-/** Whether final replies are read for asks, as one quiet status line. */
-function DetectionLine({ detection }: { detection: Overview["detection"] }) {
+function EmptyState({ closedToday, working }: { closedToday: number; working: number }) {
+  const parts = [
+    `${closedToday} closed today`,
+    working > 0 ? `${working} ${working === 1 ? "thread is" : "threads are"} working` : null,
+  ].filter(Boolean);
   return (
-    <p className="flex items-start gap-2 text-xs text-muted-foreground" data-testid="home-detection">
-      <span
-        aria-hidden
-        className={cn(
-          "mt-[5px] size-1.5 shrink-0 rounded-full",
-          detection.enabled ? "bg-success" : "bg-muted-foreground/40",
-        )}
-      />
-      <span>
-        {detection.enabled
-          ? `Final replies are scanned for asks (${detection.model}).`
-          : `Final replies are not scanned for asks: ${detection.reason ?? "not configured"}.`}
+    <div className="flex flex-col items-center px-6 py-16 text-center" data-testid="home-empty">
+      <span className="grid size-14 place-items-center rounded-full bg-muted/60 text-muted-foreground">
+        <RadarGlyph className="size-6" />
       </span>
-    </p>
+      <p className="mt-4 text-[15px] font-medium text-foreground">Nothing needs you</p>
+      <p className="mt-1 text-sm text-muted-foreground">{parts.join(" · ")}.</p>
+    </div>
   );
 }
 
 function CardSkeletons() {
   return (
-    <div className="space-y-6" aria-label="Loading">
+    <div className="space-y-5" aria-label="Loading">
       {[0, 1, 2].map((index) => (
-        <div key={index} className="h-40 animate-pulse rounded-xl bg-muted/60" />
+        <div key={index} className="h-48 animate-pulse rounded-xl bg-muted/60" />
       ))}
     </div>
   );
 }
 
 // ---------------------------------------------------------------------------
-// Composer
+// Focus view
 
-function ComposerDock() {
-  const sdk = useSdk();
-  const navigate = useBbNavigate();
-  const { projectId } = useBbContext();
+type Segment = "needs" | "progress" | "closed";
 
-  const submit = useCallback(
-    async (request: NewThreadRequest) => {
-      try {
-        const thread = await sdk.threads.spawn(request);
-        navigate.toThread(thread.id);
-      } catch (error) {
-        experimental_showErrorToast({ error, fallbackMessage: "Could not start the chat" });
-        // Rethrow so the composer keeps the draft.
-        throw error;
-      }
-    },
-    [sdk, navigate],
+const SEGMENTS: { key: Segment; label: string }[] = [
+  { key: "needs", label: "Needs you" },
+  { key: "progress", label: "In progress" },
+  { key: "closed", label: "Closed" },
+];
+
+function useTimeline(rpc: HomeRpc, id: string) {
+  const [state, setState] = useState<{ id: string; messages: TimelineMessage[] | null }>({ id, messages: null });
+  useEffect(() => {
+    let live = true;
+    setState({ id, messages: null });
+    rpc
+      .call("home_timeline", { id })
+      .then((result) => {
+        if (live) setState({ id, messages: result.messages });
+      })
+      .catch(() => {
+        if (live) setState({ id, messages: [] });
+      });
+    return () => {
+      live = false;
+    };
+  }, [rpc, id]);
+  return state.id === id ? state.messages : null;
+}
+
+function TimelineRow({ icon, children, last }: { icon: ReactNode; children: ReactNode; last?: boolean }) {
+  return (
+    <li className="relative flex gap-4 pb-7">
+      {!last && <span aria-hidden className="absolute top-8 bottom-0 left-[13px] w-px bg-border" />}
+      <span className="grid size-7 shrink-0 place-items-center rounded-full bg-muted/70 text-muted-foreground">
+        {icon}
+      </span>
+      <div className="min-w-0 flex-1 pt-1">{children}</div>
+    </li>
   );
+}
+
+function AgentMessage({ message }: { message: TimelineMessage }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <TimelineRow icon={<MessageGlyph className="size-3.5" />}>
+      <p className="flex items-baseline justify-between gap-3 text-sm">
+        <span>
+          <span className="font-medium text-foreground">Agent</span> <span className="text-muted-foreground">wrote</span>
+        </span>
+        <span className="text-xs tabular-nums text-muted-foreground">{clock(message.at)}</span>
+      </p>
+      <p
+        className={cn(
+          "mt-2 whitespace-pre-line text-sm leading-relaxed text-foreground/85",
+          !open && "line-clamp-3",
+        )}
+      >
+        {message.text}
+      </p>
+      <button
+        type="button"
+        onClick={() => setOpen((value) => !value)}
+        className={cn("mt-1 rounded text-xs text-muted-foreground hover:text-foreground", FOCUS_RING)}
+      >
+        {open ? "Show less" : "Show the message"}
+      </button>
+    </TimelineRow>
+  );
+}
+
+function FocusRow({
+  item,
+  now,
+  selected,
+  onSelect,
+}: {
+  item: HomeItem;
+  now: number;
+  selected: boolean;
+  onSelect: () => void;
+}) {
+  const summary = describe(item);
+  return (
+    <li>
+      <button
+        type="button"
+        onClick={onSelect}
+        aria-current={selected ? "true" : undefined}
+        data-testid="home-focus-row"
+        data-item-id={item.id}
+        className={cn(
+          "flex w-full items-start gap-3 rounded-lg px-3 py-2.5 text-left transition-colors duration-150 hover:duration-0",
+          FOCUS_RING,
+          selected ? "bg-state-active" : "hover:bg-state-hover",
+        )}
+      >
+        <KindChip kind={kindOf(item)} className="size-7" />
+        <span className="min-w-0 flex-1">
+          <span className="flex min-w-0 items-center gap-1.5">
+            {item.status === "open" && item.readAt === null && <UnreadDot />}
+            <span className="truncate text-sm text-foreground">{item.question}</span>
+          </span>
+          {summary && <span className="block truncate text-xs text-muted-foreground">{summary}</span>}
+          {item.status === "snoozed" && item.snoozedUntil !== null && (
+            <span className="block text-xs text-muted-foreground">wakes {wakeLabel(item.snoozedUntil, now)}</span>
+          )}
+        </span>
+        <Age since={item.closedAt ?? item.lastAskedAt} now={now} className="pt-0.5" />
+      </button>
+    </li>
+  );
+}
+
+function StatusChip({ item }: { item: HomeItem }) {
+  const [label, tone] =
+    item.status === "open"
+      ? ["Needs you", "bg-warning"]
+      : item.status === "snoozed"
+        ? ["Snoozed", "bg-muted-foreground/50"]
+        : [closedLabel(item.closeReason), "bg-success"];
+  return (
+    <span className="inline-flex h-7 items-center gap-2 rounded-full bg-muted/60 px-3 text-xs text-foreground">
+      <span aria-hidden className={cn("size-1.5 rounded-full", tone)} />
+      {label}
+    </span>
+  );
+}
+
+function FocusDetail({
+  item,
+  rpc,
+  now,
+  busy,
+  actions,
+}: {
+  item: HomeItem;
+  rpc: HomeRpc;
+  now: number;
+  busy: boolean;
+  actions: ItemActions;
+}) {
+  const messages = useTimeline(rpc, item.id);
+  const choices = useMemo(() => choicesFor(item), [item]);
+  const [selected, setSelected] = useSelection(item, choices);
+  const primary = primaryFor(choices, selected);
+  const [rejecting, setRejecting] = useState(0);
+  const [steer, setSteer] = useState("");
+  const live = item.status !== "closed";
+  const asked = item.excerpt ?? describe(item);
+  const kind = kindOf(item);
+
+  const sendSteer = async () => {
+    const text = steer.trim();
+    if (!text || busy) return;
+    if (await actions.steer(item, text)) setSteer("");
+  };
 
   return (
-    <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-linear-to-t from-background from-60% to-transparent px-6 pb-6 pt-16 @3xl:px-12">
-      <div className="pointer-events-auto mx-auto w-full max-w-3xl" data-testid="home-composer">
-        <NewThreadComposer
-          placeholder="Start a new chat…"
-          draftKey="home:new-thread"
-          {...(projectId ? { defaultProjectId: projectId } : {})}
-          onSubmit={submit}
-        />
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="min-h-0 flex-1 overflow-y-auto px-6 pt-10 pb-8 [scrollbar-width:thin] @3xl:px-12">
+        <div className="mx-auto max-w-3xl">
+          <div className="flex items-start gap-4">
+            <KindChip kind={kind} className="size-10" />
+            <h2 className="min-w-0 pt-0.5 text-2xl font-medium leading-tight tracking-tight text-foreground" data-testid="home-focus-title">
+              {item.question}
+            </h2>
+          </div>
+          <div className="mt-4 flex flex-wrap items-center gap-2">
+            <StatusChip item={item} />
+            <button
+              type="button"
+              onClick={() => actions.openThread(item)}
+              className={cn(
+                "inline-flex h-7 min-w-0 items-center gap-1.5 rounded-full border border-border px-3 text-xs text-foreground hover:bg-state-hover",
+                FOCUS_RING,
+              )}
+            >
+              <span className="truncate">{breadcrumb(item).join(" › ")}</span>
+              <ArrowUpRightGlyph className="size-3 shrink-0" />
+            </button>
+            <span className="text-xs text-muted-foreground">
+              {item.source === "card" ? "Decision card" : item.source === "detected" ? "Detected in a reply" : "Asked by the agent"}
+            </span>
+          </div>
+
+          <ol className="mt-9" data-testid="home-timeline" aria-label="Timeline">
+            {messages === null && <li className="mb-7 h-16 animate-pulse rounded-lg bg-muted/60" />}
+            {messages?.map((message) => (
+              <AgentMessage key={message.seq} message={message} />
+            ))}
+            <TimelineRow icon={<AskGlyph className="size-3.5" />} last={!live}>
+              <p className="flex items-baseline justify-between gap-3 text-sm">
+                <span>
+                  <span className="font-medium text-foreground">Agent</span>{" "}
+                  <span className="text-muted-foreground">
+                    asked you{item.askCount && item.askCount > 1 ? ` ${item.askCount} times` : ""}
+                  </span>
+                </span>
+                <span className="text-xs tabular-nums text-muted-foreground">
+                  {clock(item.lastAskedAt)} · {age(item.lastAskedAt, now)} ago
+                </span>
+              </p>
+              <div className="mt-2 whitespace-pre-line rounded-xl bg-muted/50 px-4 py-3 text-sm leading-relaxed text-foreground">
+                {asked ?? item.question}
+              </div>
+              {!live && item.answer && (
+                <p className="mt-3 text-sm text-muted-foreground">
+                  You answered: <span className="text-foreground">{item.answer}</span>
+                </p>
+              )}
+            </TimelineRow>
+            {live && (
+              <TimelineRow icon={<UserGlyph className="size-3.5" />} last>
+                <p className="text-sm font-medium text-foreground">Waiting on you</p>
+                <div className="mt-3 flex flex-col gap-3">
+                  <ChoiceList item={item} choices={choices} selected={selected} disabled={busy} onSelect={setSelected} />
+                  {rejecting > 0 && (
+                    <RejectBox item={item} busy={busy} focus={rejecting} actions={actions} onClose={() => setRejecting(0)} />
+                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => setRejecting((value) => value + 1)}
+                      className={cn(BUTTON, QUIET)}
+                    >
+                      <EyeOffGlyph className="size-3.5" />
+                      Don't show again
+                    </button>
+                    <MenuButton
+                      label="Snooze"
+                      menuLabel="Snooze until"
+                      trigger={({ open, toggle }) => (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          aria-pressed={open}
+                          onClick={toggle}
+                          className={cn(BUTTON, OUTLINE)}
+                        >
+                          <AlarmGlyph className="size-3.5" />
+                          Snooze
+                        </button>
+                      )}
+                    >
+                      {(close) => (
+                        <SnoozeItems now={now} close={close} onPick={(until) => void actions.snooze(item, until)} />
+                      )}
+                    </MenuButton>
+                    <span className="flex-1" />
+                    {primary && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void actions.primary(item, primary)}
+                        className={cn(BUTTON, PRIMARY)}
+                        data-testid="home-focus-primary"
+                      >
+                        <span className="truncate">{primary.label}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </TimelineRow>
+            )}
+          </ol>
+        </div>
+      </div>
+      {live && (
+        <div className="shrink-0 px-6 pb-6 @3xl:px-12">
+          <div className="mx-auto flex max-w-3xl items-end gap-2 rounded-xl border border-border bg-card px-3 py-2 shadow-sm focus-within:ring-1 focus-within:ring-ring">
+            <MessageGlyph className="mb-2 size-4 shrink-0 text-muted-foreground" />
+            <textarea
+              aria-label="Steer"
+              value={steer}
+              rows={1}
+              maxLength={STEER_MAX}
+              placeholder={`Steer “${item.threadTitle ?? "the thread"}”…`}
+              onChange={(event) => setSteer(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+                  event.preventDefault();
+                  void sendSteer();
+                } else if (event.key === "Escape") {
+                  event.preventDefault();
+                  event.currentTarget.blur();
+                }
+              }}
+              className="block field-sizing-content max-h-40 min-h-8 flex-1 resize-none bg-transparent py-1.5 text-sm text-foreground placeholder:text-muted-foreground/80 focus-visible:outline-none"
+              data-testid="home-focus-steer"
+            />
+            <button
+              type="button"
+              aria-label="Send"
+              title="Send (⌘↵)"
+              disabled={busy || steer.trim() === ""}
+              onClick={() => void sendSteer()}
+              className={cn("grid size-8 shrink-0 place-items-center rounded-full", PRIMARY, "disabled:opacity-30", FOCUS_RING)}
+            >
+              <ArrowUpGlyph className="size-4" />
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function FocusView({
+  item,
+  lists,
+  segment,
+  now,
+  rpc,
+  busy,
+  actions,
+  tabLabel,
+  onSegment,
+  onSelect,
+  onMove,
+  onBack,
+}: {
+  item: HomeItem;
+  lists: Record<Segment, HomeItem[]>;
+  segment: Segment;
+  now: number;
+  rpc: HomeRpc;
+  busy: boolean;
+  actions: ItemActions;
+  tabLabel: string;
+  onSegment: (segment: Segment) => void;
+  onSelect: (item: HomeItem) => void;
+  onMove: (down: boolean) => void;
+  onBack: () => void;
+}) {
+  /** Narrow panes show the list or the detail; wide panes show both. */
+  const [showList, setShowList] = useState(false);
+  const live = item.status !== "closed";
+  return (
+    <div className="flex h-full min-h-0 flex-col" data-testid="home-focus">
+      <div className="flex h-14 shrink-0 items-center gap-2 border-b border-border px-4">
+        <button type="button" onClick={onBack} className={cn(BUTTON, QUIET, "text-foreground")}>
+          <ArrowLeftGlyph className="size-4" />
+          Home
+        </button>
+        <IconButton label="Show the list" pressed={showList} onClick={() => setShowList((value) => !value)} className="@3xl:hidden">
+          <ListGlyph className="size-4" />
+        </IconButton>
+        <span className="hidden min-w-0 truncate text-sm text-muted-foreground @xl:block">/ {item.question}</span>
+        <span className="flex-1" />
+        <span className="hidden text-xs text-muted-foreground @3xl:inline">j / k</span>
+        <IconButton label="Previous (k)" onClick={() => onMove(false)}>
+          <ChevronUpGlyph className="size-4" />
+        </IconButton>
+        <IconButton label="Next (j)" onClick={() => onMove(true)}>
+          <ChevronDownGlyph className="size-4" />
+        </IconButton>
+        {live && (
+          <>
+            <span aria-hidden className="mx-1 h-5 w-px bg-border" />
+            <button type="button" disabled={busy} onClick={() => void actions.archive(item)} className={cn(BUTTON, QUIET, "text-foreground")}>
+              <ArchiveGlyph className="size-4" />
+              <span className="hidden @xl:inline">Archive</span>
+            </button>
+            <button type="button" disabled={busy} onClick={() => void actions.done(item)} className={cn(BUTTON, QUIET, "text-foreground")}>
+              <CheckGlyph className="size-4" />
+              <span className="hidden @xl:inline">{kindOf(item) === "do" ? "Mark done" : "Done"}</span>
+            </button>
+          </>
+        )}
+      </div>
+      <div className="flex min-h-0 flex-1">
+        <aside
+          className={cn(
+            "min-h-0 w-full shrink-0 flex-col border-r border-border @3xl:flex @3xl:w-[340px]",
+            showList ? "flex" : "hidden",
+          )}
+          data-testid="home-focus-list"
+        >
+          <div className="p-4 pb-2">
+            <div role="tablist" aria-label="Lists" className="grid grid-cols-3 gap-1 rounded-lg bg-muted/60 p-1">
+              {SEGMENTS.map((entry) => (
+                <button
+                  key={entry.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={segment === entry.key}
+                  onClick={() => onSegment(entry.key)}
+                  className={cn(
+                    "inline-flex h-8 items-center justify-center gap-1.5 rounded-md px-2 text-[13px] whitespace-nowrap",
+                    FOCUS_RING,
+                    segment === entry.key ? "bg-background font-medium text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {entry.label}
+                  <span className="text-xs tabular-nums text-muted-foreground">{lists[entry.key].length}</span>
+                </button>
+              ))}
+            </div>
+            <p className="mt-3 px-1 text-xs text-muted-foreground">{tabLabel}</p>
+          </div>
+          <ul className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2 pb-4 [scrollbar-width:thin]">
+            {lists[segment].length === 0 && (
+              <li className="px-3 py-6 text-center text-sm text-muted-foreground">Nothing here.</li>
+            )}
+            {lists[segment].map((entry) => (
+              <FocusRow
+                key={entry.id}
+                item={entry}
+                now={now}
+                selected={entry.id === item.id}
+                onSelect={() => {
+                  setShowList(false);
+                  onSelect(entry);
+                }}
+              />
+            ))}
+          </ul>
+        </aside>
+        <section className={cn("min-h-0 min-w-0 flex-1", showList && "hidden @3xl:block")} aria-label={item.question}>
+          <FocusDetail key={item.id} item={item} rpc={rpc} now={now} busy={busy} actions={actions} />
+        </section>
       </div>
     </div>
   );
@@ -1129,50 +1463,35 @@ function ComposerDock() {
 // ---------------------------------------------------------------------------
 // The page
 
-function useMovingThreads() {
-  const { status, threads, projects } = experimental_useSidebarThreads();
-  const moving = useMemo(
-    () =>
-      threads
-        .filter(isMoving)
-        .slice()
-        .sort(
-          (a, b) =>
-            (b.experimental_statusChangedAt || b.updatedAt) -
-            (a.experimental_statusChangedAt || a.updatedAt),
-        ),
-    [threads],
-  );
-  const projectNames = useMemo(
-    () =>
-      new Map(
-        projects.filter((project) => !project.isPersonal).map((project) => [project.id, project.name]),
-      ),
-    [projects],
-  );
-  return { status, moving, projectNames };
+function useThreads() {
+  const { threads } = experimental_useSidebarThreads();
+  return useMemo(() => {
+    const running = new Set(threads.filter(isMoving).map((thread) => thread.id));
+    return { running };
+  }, [threads]);
 }
 
 const NAV_KEYS = new Set(["j", "k", "ArrowDown", "ArrowUp"]);
-const ITEM_KEYS = new Set(["e", "r", "p", "o"]);
+const ITEM_KEYS = new Set(["e", "r", "p", "o", "s"]);
 
 function HomePage(_props: PluginNavPanelProps) {
   const { overview, error, rpc } = useHome();
   const now = useNow();
   const settings = useSettings();
   const navigate = useBbNavigate();
+  const { projectId: contextProjectId } = useBbContext();
   const panel = experimental_useAppPanel();
   const name = typeof settings.values?.name === "string" ? settings.values.name : "";
-  const { status: threadStatus, moving, projectNames } = useMovingThreads();
+  const { running } = useThreads();
 
-  const open = overview?.open ?? [];
-  const openRef = useRef(open);
-  openRef.current = open;
-
+  const [tab, setTab] = useState(ALL_TAB);
+  const [snoozedOpen, setSnoozedOpen] = useState(false);
   /** The card that keys act on; it stays until it closes or Escape clears it. */
   const [activeId, setActiveId] = useState<string | null>(null);
   /** The one open text box on the page; `focus` counts focus requests. */
   const [box, setBox] = useState<{ id: string; mode: BoxMode; focus: number } | null>(null);
+  /** The focus view's item and list, or null on Home. */
+  const [focus, setFocus] = useState<{ id: string; segment: Segment } | null>(null);
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
   const [flash, setFlash] = useState<{ text: string; count: number } | null>(null);
   const paneRef = useRef<HTMLDivElement>(null);
@@ -1182,14 +1501,45 @@ function HomePage(_props: PluginNavPanelProps) {
     else cardRefs.current.delete(id);
   }, []);
 
+  const allOpen = overview?.open ?? [];
+  const tabs = useMemo(() => projectTabs(allOpen), [allOpen]);
+  // A tab whose items all closed falls back to "All".
+  const currentTab = tabs.some((entry) => entry.key === tab) ? tab : ALL_TAB;
+  const tabLabel = currentTab === ALL_TAB ? "All projects" : (tabs.find((entry) => entry.key === currentTab)?.label ?? "");
+  const open = useMemo(() => allOpen.filter((item) => inTab(item, currentTab)), [allOpen, currentTab]);
+  const snoozed = useMemo(
+    () => (overview?.snoozed ?? []).filter((item) => inTab(item, currentTab)),
+    [overview?.snoozed, currentTab],
+  );
+  const lists = useMemo<Record<Segment, HomeItem[]>>(() => {
+    const closed = (overview?.closed ?? []).filter((item) => inTab(item, currentTab));
+    const { inProgress, done } = splitClosed(closed, running);
+    return { needs: [...open, ...snoozed], progress: inProgress, closed: done };
+  }, [overview?.closed, open, snoozed, running, currentTab]);
+
+  const listsRef = useRef(lists);
+  listsRef.current = lists;
+  const focusRef = useRef(focus);
+  focusRef.current = focus;
+  const openRef = useRef(open);
+  openRef.current = open;
+
+  const focusItem = useMemo(() => {
+    if (!focus) return null;
+    const all = [...(overview?.open ?? []), ...(overview?.snoozed ?? []), ...(overview?.closed ?? [])];
+    return all.find((item) => item.id === focus.id) ?? null;
+  }, [focus, overview]);
+
   useEffect(() => {
     if (!flash) return;
     const timer = setTimeout(() => setFlash(null), FLASH_MS);
     return () => clearTimeout(timer);
   }, [flash]);
 
+  const showFlash = (text: string) => setFlash((current) => ({ text, count: (current?.count ?? 0) + 1 }));
+
   const markRead = (item: HomeItem) => {
-    if (item.readAt !== null) return;
+    if (item.readAt !== null || item.status !== "open") return;
     markReadLocally(item.id, Date.now());
     void rpc.call("home_mark_read", { id: item.id }).catch(() => undefined);
   };
@@ -1197,6 +1547,12 @@ function HomePage(_props: PluginNavPanelProps) {
   /** Make a card active: scroll to it, ring it, and mark it read. */
   const select = (item: HomeItem) => {
     cardRefs.current.get(item.id)?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+    setActiveId(item.id);
+    markRead(item);
+  };
+
+  const openFocus = (item: HomeItem, segment: Segment = "needs") => {
+    setFocus({ id: item.id, segment });
     setActiveId(item.id);
     markRead(item);
   };
@@ -1209,30 +1565,34 @@ function HomePage(_props: PluginNavPanelProps) {
       return next;
     });
 
-  const run = async (item: HomeItem, step: Step) => {
+  const run = async (item: HomeItem, step: Step): Promise<boolean> => {
     setBusy(item.id, true);
     try {
       await step.call();
     } catch (error) {
       experimental_showErrorToast({ error, fallbackMessage: step.failure });
       setBusy(item.id, false);
-      return;
+      return false;
     }
-    // The item leaves the list: the next card (or the one above) takes over.
-    const ids = openRef.current.map((candidate) => candidate.id);
-    setActiveId((current) => (current === item.id ? neighbourOf(ids, item.id) : current));
-    setBox((current) => (current?.id === item.id ? null : current));
     setBusy(item.id, false);
-    removeOpenItem(item.id, step.closes, Date.now());
-    requestRefresh(rpc);
-    if (step.flash) {
-      const text = step.flash;
-      setFlash((current) => ({ text, count: (current?.count ?? 0) + 1 }));
+    if (step.effect !== "stay") {
+      // The item leaves the list: the next card (or the one above) takes over.
+      const ids = openRef.current.map((candidate) => candidate.id);
+      setActiveId((current) => (current === item.id ? neighbourOf(ids, item.id) : current));
+      setBox((current) => (current?.id === item.id ? null : current));
+      // In the focus view, move on to the next item that needs you.
+      const current = focusRef.current;
+      if (current?.id === item.id && current.segment === "needs") {
+        const next = neighbourOf(listsRef.current.needs.map((candidate) => candidate.id), item.id);
+        setFocus(next ? { id: next, segment: "needs" } : null);
+      }
+      if (item.status === "snoozed") removeSnoozedItem(item.id);
+      else removeOpenItem(item.id, step.effect === "close", Date.now());
     }
+    requestRefresh(rpc);
+    if (step.flash) showFlash(step.flash);
+    return true;
   };
-
-  const openBox = (id: string, mode: BoxMode) =>
-    setBox((current) => ({ id, mode, focus: (current?.focus ?? 0) + 1 }));
 
   const openThread = (item: HomeItem) => {
     markRead(item);
@@ -1240,9 +1600,63 @@ function HomePage(_props: PluginNavPanelProps) {
     navigate.toThread(item.threadId, seq != null && seq >= 0 ? { messageSeq: seq } : undefined);
   };
 
-  const openThreadInbox = (item: HomeItem) => {
-    markRead(item);
-    navigate.toPluginPanel(THREAD_INBOX_PATH, { subPath: item.threadId });
+  const openInPanel = (threadId: string, title: string) => {
+    const accepted = panel.openTab({ tab: CHAT_TAB, params: { threadId }, title });
+    if (!accepted) {
+      experimental_showErrorToast({ error: null, fallbackMessage: "Could not open the chat in the side panel" });
+    }
+  };
+
+  const answer = (item: HomeItem, input: AnswerInput) =>
+    run(item, {
+      effect: "close",
+      call: () => rpc.call("home_answer", { id: item.id, ...input }),
+      failure: "Could not send the answer",
+    });
+
+  const done = (item: HomeItem) =>
+    kindOf(item) === "do"
+      ? run(item, { effect: "close", call: () => rpc.call("home_done", { id: item.id }), failure: "Could not mark it done" })
+      : run(item, { effect: "close", call: () => rpc.call("home_close", { id: item.id }), failure: "Could not close it" });
+
+  const actions: ItemActions = {
+    answer,
+    primary: (item, action) => (action.type === "done" ? done(item) : answer(item, action.input)),
+    done,
+    archive: (item) =>
+      run(item, { effect: "close", call: () => rpc.call("home_dismiss", { id: item.id }), failure: "Could not archive it" }),
+    snooze: (item, until) =>
+      run(item, {
+        effect: "snooze",
+        call: () => rpc.call("home_snooze", { id: item.id, until }),
+        failure: "Could not snooze it",
+      }),
+    steer: (item, text) =>
+      run(item, {
+        effect: "stay",
+        call: () => rpc.call("home_steer", { id: item.id, text }),
+        failure: "Could not send it",
+        flash: `Sent to ${item.threadTitle ?? "the thread"}`,
+      }),
+    reject: (item, reason) =>
+      run(item, {
+        effect: "close",
+        call: () => rpc.call("home_reject", { id: item.id, reason }),
+        failure: "Could not hide it",
+        flash: "Hidden; detection learns from the reason",
+      }),
+    hand: (item) =>
+      run(item, {
+        effect: "close",
+        call: () => rpc.call("home_hand_to_parent", { id: item.id }),
+        failure: "Could not hand it to the parent thread",
+        flash: "Handed to the parent thread",
+      }),
+    openThread,
+    openSideChat: (item) => {
+      markRead(item);
+      openInPanel(item.threadId, item.threadTitle ?? item.question);
+    },
   };
 
   const wake = async (item: HomeItem) => {
@@ -1259,28 +1673,28 @@ function HomePage(_props: PluginNavPanelProps) {
     requestRefresh(rpc);
   };
 
-  const openInPanel = (threadId: string, title: string) => {
-    const accepted = panel.openTab({ tab: CHAT_TAB, params: { threadId }, title });
-    if (!accepted) {
-      experimental_showErrorToast({
-        error: null,
-        fallbackMessage: "Could not open the chat in the side panel",
-      });
-    }
+  const openBox = (id: string, mode: BoxMode) =>
+    setBox((current) => ({ id, mode, focus: (current?.focus ?? 0) + 1 }));
+
+  const moveFocus = (down: boolean) => {
+    const current = focusRef.current;
+    if (!current) return;
+    const list = listsRef.current[current.segment];
+    if (list.length === 0) return;
+    const index = list.findIndex((item) => item.id === current.id);
+    const next = list[down ? Math.min(list.length - 1, index + 1) : Math.max(0, index - 1)];
+    if (next) openFocus(next, current.segment);
   };
 
-  const controls: CardControls = {
-    run,
-    activate: setActiveId,
-    toggleBox: (id, mode) =>
-      box?.id === id && box.mode === mode ? setBox(null) : openBox(id, mode),
-    closeBox: () => setBox(null),
-    openThread,
-    openSideChat: (item) => {
-      markRead(item);
-      openInPanel(item.threadId, item.threadTitle ?? item.question);
-    },
-    openThreadInbox,
+  const pickSegment = (segment: Segment) => {
+    const first = listsRef.current[segment][0];
+    setFocus((current) => (first ? { id: first.id, segment } : current ? { ...current, segment } : null));
+    if (first) markRead(first);
+  };
+
+  const newChat = () => {
+    const projectId = currentTab !== ALL_TAB && currentTab !== "none" ? currentTab : contextProjectId;
+    navigate.toCompose({ ...(projectId ? { projectId } : {}), focusPrompt: true });
   };
 
   // The document listener reads the latest render through this ref.
@@ -1289,15 +1703,36 @@ function HomePage(_props: PluginNavPanelProps) {
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
     if (event.shiftKey || event.isComposing) return;
     const key = event.key;
-    if (!NAV_KEYS.has(key) && !ITEM_KEYS.has(key) && key !== "Escape") return;
+    if (!NAV_KEYS.has(key) && !ITEM_KEYS.has(key) && key !== "Escape" && key !== "Enter") return;
     const pane = paneRef.current;
     if (!pane || isEditable(event.target) || !ownsKey(pane, event.target)) return;
-    // An open menu (Snooze) owns the keys until it closes.
+    // An open menu owns the keys until it closes.
     if (pane.querySelector('[role="menu"]')) return;
     const local = isLocalKey(pane, event.target);
+
+    if (focusItem) {
+      if (NAV_KEYS.has(key)) {
+        if (key.startsWith("Arrow") && !local) return;
+        event.preventDefault();
+        moveFocus(key === "j" || key === "ArrowDown");
+      } else if (key === "Escape") {
+        if (!local) return;
+        event.preventDefault();
+        setFocus(null);
+      } else if (ITEM_KEYS.has(key) && !event.repeat) {
+        event.preventDefault();
+        if (busyIds.has(focusItem.id)) return;
+        if (key === "e" && focusItem.status !== "closed") void actions.archive(focusItem);
+        else if (key === "s" && focusItem.status === "open") void actions.snooze(focusItem, tomorrowMorning(Date.now()));
+        else if (key === "p") actions.openSideChat(focusItem);
+        else if (key === "o") openThread(focusItem);
+        else if (key === "r") pane.querySelector<HTMLTextAreaElement>('[data-testid="home-focus-steer"]')?.focus();
+      }
+      return;
+    }
+
     const items = openRef.current;
     const active = items.find((item) => item.id === activeId) ?? null;
-
     if (NAV_KEYS.has(key)) {
       if (items.length === 0) return;
       if (key.startsWith("Arrow") && !local) return;
@@ -1320,21 +1755,24 @@ function HomePage(_props: PluginNavPanelProps) {
       }
       return;
     }
+    if (key === "Enter") {
+      if (!active || !local || isControl(event.target)) return;
+      event.preventDefault();
+      openFocus(active);
+      return;
+    }
     if (!active || event.repeat) return;
     event.preventDefault();
     if (busyIds.has(active.id)) return;
     if (key === "e") {
-      void run(active, {
-        closes: true,
-        call: () => rpc.call("home_dismiss", { id: active.id }),
-        failure: "Could not dismiss it",
-      });
+      void actions.archive(active);
+    } else if (key === "s") {
+      void actions.snooze(active, tomorrowMorning(Date.now()));
     } else if (key === "r") {
-      if (!canReply(active)) return;
       cardRefs.current.get(active.id)?.scrollIntoView?.({ behavior: "smooth", block: "center" });
-      openBox(active.id, "reply");
+      openBox(active.id, "steer");
     } else if (key === "p") {
-      controls.openSideChat(active);
+      actions.openSideChat(active);
     } else if (key === "o") {
       openThread(active);
     }
@@ -1345,11 +1783,7 @@ function HomePage(_props: PluginNavPanelProps) {
     return () => document.removeEventListener("keydown", onKey);
   }, []);
 
-  const summary = summarize({
-    open,
-    snoozedCount: overview?.snoozedCount ?? 0,
-    runningCount: moving.length,
-  });
+  const summary = summarize({ open: allOpen, runningCount: running.size });
 
   return (
     <div
@@ -1360,76 +1794,106 @@ function HomePage(_props: PluginNavPanelProps) {
       onPointerDownCapture={markActivePane}
       onFocusCapture={markActivePane}
     >
-      {/* Narrow: one page scroll. Wide (@5xl): each column scrolls on its own. */}
-      <div className="h-full overflow-y-auto [scrollbar-width:thin] @5xl:overflow-hidden">
-        <div className="mx-auto grid w-full max-w-[90rem] grid-cols-1 gap-14 px-8 pb-64 pt-12 @3xl:px-12 @3xl:pt-16 @5xl:h-full @5xl:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] @5xl:grid-rows-[minmax(0,1fr)] @5xl:gap-16 @5xl:px-16 @5xl:py-0 @6xl:gap-24 @7xl:gap-28 @7xl:px-24">
-          <div className={cn(COLUMN, "space-y-11")} data-testid="home-left-column">
-            <Greeting now={now} name={name} />
-            {overview ? (
-              <SummaryBlock {...summary} />
-            ) : (
-              <div className="h-14 w-3/4 animate-pulse rounded-lg bg-muted/60" />
-            )}
+      {focusItem && focus ? (
+        <FocusView
+          item={focusItem}
+          lists={lists}
+          segment={focus.segment}
+          now={now}
+          rpc={rpc}
+          busy={busyIds.has(focusItem.id)}
+          actions={actions}
+          tabLabel={tabLabel}
+          onSegment={pickSegment}
+          onSelect={(item) => openFocus(item, focus.segment)}
+          onMove={moveFocus}
+          onBack={() => setFocus(null)}
+        />
+      ) : (
+        <div className="h-full overflow-y-auto [scrollbar-width:thin]">
+          <div className="mx-auto w-full max-w-[720px] px-5 pt-10 pb-24 @xl:px-8 @3xl:pt-16">
+            <h1 className="text-3xl font-medium leading-[1.08] tracking-tight text-foreground @xl:text-[44px]">
+              <span className="block">{greetingFor(new Date(now).getHours())}</span>
+              <span className="block text-muted-foreground">{name.trim() || dayLine(now)}</span>
+            </h1>
+            <div className="mt-6 flex items-end justify-between gap-4">
+              {overview ? (
+                <div className="min-w-0" data-testid="home-headline">
+                  <p className="text-base text-foreground @xl:text-lg">{summary.title}</p>
+                  {summary.detail && <p className="mt-0.5 text-sm text-muted-foreground">{summary.detail}</p>}
+                </div>
+              ) : (
+                <div className="h-12 w-2/3 animate-pulse rounded-lg bg-muted/60" />
+              )}
+              <button
+                type="button"
+                onClick={newChat}
+                aria-label="New chat"
+                className={cn(BUTTON, OUTLINE, "w-8 px-0 @xl:w-auto @xl:px-3")}
+                data-testid="home-new-chat"
+              >
+                <PenGlyph className="size-4" />
+                <span className="hidden @xl:inline">New chat</span>
+              </button>
+            </div>
             {error && (
-              <p className="text-sm text-destructive" role="alert">
+              <p className="mt-6 text-sm text-destructive" role="alert">
                 Could not load Home: {error}
               </p>
             )}
-            {overview && (
-              <Checklist
-                open={open}
-                recentlyClosed={overview.recentlyClosed}
-                activeId={activeId}
-                now={now}
-                onSelect={select}
-              />
-            )}
-            <MovingList
-              threads={moving}
-              projectNames={projectNames}
-              now={now}
-              status={threadStatus}
-              onSideChat={openInPanel}
-            />
-            {overview && <DetectionLine detection={overview.detection} />}
-          </div>
-          <div
-            className={cn(COLUMN, "space-y-6")}
-            aria-label="Open items"
-            data-testid="home-right-column"
-          >
-            {!overview ? (
-              <CardSkeletons />
-            ) : open.length === 0 ? (
-              <EmptyCards />
-            ) : (
-              open.map((item) => (
-                <ItemCard
-                  key={item.id}
-                  item={item}
-                  rpc={rpc}
-                  now={now}
-                  active={activeId === item.id}
-                  busy={busyIds.has(item.id)}
-                  box={box?.id === item.id ? box : null}
-                  controls={controls}
-                  registerRef={registerRef}
+            {overview && (allOpen.length > 0 || overview.snoozed.length > 0) && (
+              <div className="mt-8 space-y-4">
+                <Tabs
+                  tabs={tabs}
+                  current={currentTab}
+                  snoozedCount={snoozed.length}
+                  snoozedOpen={snoozedOpen}
+                  onPick={(key) => {
+                    setTab(key);
+                    setActiveId(null);
+                  }}
+                  onToggleSnoozed={() => setSnoozedOpen((value) => !value)}
                 />
-              ))
+                {snoozedOpen && (
+                  <SnoozedList
+                    items={snoozed}
+                    now={now}
+                    busyIds={busyIds}
+                    onWake={(item) => void wake(item)}
+                    onOpen={(item) => openFocus(item)}
+                  />
+                )}
+              </div>
             )}
-            {overview && (
-              <SnoozedGroup
-                items={overview.snoozed}
-                now={now}
-                busyIds={busyIds}
-                onWake={(item) => void wake(item)}
-                onOpen={openThreadInbox}
-              />
-            )}
+            <div className="mt-6 flex flex-col gap-4 @xl:gap-5" aria-label="Open items">
+              {!overview ? (
+                <CardSkeletons />
+              ) : open.length === 0 ? (
+                <EmptyState closedToday={closedTodayCount(overview.closed, now)} working={running.size} />
+              ) : (
+                open.map((item) => (
+                  <ItemCard
+                    key={item.id}
+                    item={item}
+                    now={now}
+                    active={activeId === item.id}
+                    busy={busyIds.has(item.id)}
+                    box={box?.id === item.id ? box : null}
+                    actions={actions}
+                    onActivate={() => setActiveId(item.id)}
+                    onFocusView={() => openFocus(item)}
+                    onToggleBox={(mode) =>
+                      box?.id === item.id && box.mode === mode ? setBox(null) : openBox(item.id, mode)
+                    }
+                    onCloseBox={() => setBox(null)}
+                    registerRef={registerRef}
+                  />
+                ))
+              )}
+            </div>
           </div>
         </div>
-      </div>
-      <ComposerDock />
+      )}
       <Flash text={flash?.text ?? null} count={flash?.count ?? 0} />
     </div>
   );
@@ -1439,9 +1903,7 @@ function HomePage(_props: PluginNavPanelProps) {
 function threadIdOf(params: unknown): string | null {
   if (typeof params !== "object" || params === null || Array.isArray(params)) return null;
   const threadId = (params as { threadId?: unknown }).threadId;
-  return typeof threadId === "string" && threadId.length > 0 && threadId.length <= 64
-    ? threadId
-    : null;
+  return typeof threadId === "string" && threadId.length > 0 && threadId.length <= 64 ? threadId : null;
 }
 
 /** The side-panel "Chat" tab: one thread's live chat, opened from a card. */
@@ -1453,7 +1915,7 @@ function ChatTab({ params }: { params: unknown }) {
         className="grid h-full place-items-center p-6 text-center text-sm text-muted-foreground"
         data-testid="home-chat-tab-empty"
       >
-        Pick "Side chat" on a Home card, or press p, to show its chat here.
+        Pick "Open chat beside" on a Home card, or press p, to show its chat here.
       </div>
     );
   }
