@@ -6,10 +6,14 @@
 // imports nothing from there. page.tsx imports types only.
 import { z } from "zod";
 
-/** How long a closed item stays in the checklist, struck through. */
-export const RECENT_CLOSED_WINDOW_MS = 24 * 60 * 60 * 1000;
-/** The most closed items the checklist shows. */
-export const RECENT_CLOSED_LIMIT = 3;
+/** How far back the focus view lists closed items. */
+export const RECENT_CLOSED_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+/** The most closed items the focus view lists. */
+export const RECENT_CLOSED_LIMIT = 40;
+/** The longest steer text, as a reply takes it. */
+export const STEER_TEXT_MAX = 4_000;
+/** The most agent messages the focus view timeline shows. */
+export const TIMELINE_LIMIT = 8;
 /** The longest reject reason, as items_reject takes it (LIMITS.rejectReason). */
 export const REJECT_REASON_MAX = 500;
 
@@ -70,6 +74,14 @@ export const homeItemSchema = z.object({
   closedAt: z.number().nullable(),
   closeReason: z.string().nullable(),
   messageSeq: z.number().int().nullable().optional(),
+  /** The passage of the agent message a detected ask came from. */
+  excerpt: z.string().nullable().optional(),
+  /** What the user answered, when the item closed by an answer. */
+  answer: z.string().nullable().optional(),
+  /** How many times the agent asked. */
+  askCount: z.number().int().positive().optional(),
+  /** The source thread's parent at creation, or null. */
+  parentThreadId: z.string().nullable().optional(),
 });
 export type HomeItem = z.infer<typeof homeItemSchema>;
 
@@ -78,8 +90,11 @@ export const overviewSchema = z.object({
   open: z.array(homeItemSchema),
   /** Snoozed items, the one that wakes first on top. */
   snoozed: z.array(homeItemSchema),
-  /** Items closed in the last day, newest first, at most RECENT_CLOSED_LIMIT. */
-  recentlyClosed: z.array(homeItemSchema),
+  /**
+   * Items closed in the last week, newest first, at most RECENT_CLOSED_LIMIT.
+   * Archived threads' items are not in it.
+   */
+  closed: z.array(homeItemSchema),
   snoozedCount: z.number().int().nonnegative(),
   unreadCount: z.number().int().nonnegative(),
   /** Whether detection of asks in final replies runs, and why not. */
@@ -89,6 +104,13 @@ export type Overview = z.infer<typeof overviewSchema>;
 
 const idInput = z.object({ id: z.string().min(1).max(64) });
 const actionOutput = z.object({ ok: z.literal(true) });
+
+const timelineMessageSchema = z.object({
+  seq: z.number().int(),
+  at: z.number(),
+  text: z.string(),
+});
+export type TimelineMessage = z.infer<typeof timelineMessageSchema>;
 
 /** The Home page's RPC methods. ../contract.ts adds them to Radar's contract. */
 export const homeRpcMethods = {
@@ -121,5 +143,22 @@ export const homeRpcMethods = {
   home_reject: {
     input: idInput.extend({ reason: z.string().trim().min(1).max(REJECT_REASON_MAX) }),
     output: actionOutput,
+  },
+  /** Send text to the item's thread. The item stays open. */
+  home_steer: {
+    input: idInput.extend({ text: z.string().trim().min(1).max(STEER_TEXT_MAX) }),
+    output: actionOutput,
+  },
+  /** Close an item that the user handled elsewhere. No message is sent. */
+  home_close: { input: idInput, output: actionOutput },
+  /** Hand the item to the parent thread of its thread. */
+  home_hand_to_parent: { input: idInput, output: actionOutput },
+  /**
+   * The newest agent messages of the item's thread, oldest first, at most
+   * TIMELINE_LIMIT. Empty when the events cannot be read.
+   */
+  home_timeline: {
+    input: idInput,
+    output: z.object({ messages: z.array(timelineMessageSchema) }),
   },
 } as const;

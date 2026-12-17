@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DetectionStatus, Item } from "../contract";
-import { overviewSchema } from "./contract";
+import { RECENT_CLOSED_LIMIT, overviewSchema } from "./contract";
 import { buildOverview } from "./overview";
 
 const NOW = Date.now();
@@ -40,14 +40,14 @@ function item(change: Partial<Item> = {}): Item {
 }
 
 describe("buildOverview", () => {
-  it("splits open, snoozed, and the items closed in the last day", () => {
+  it("splits open, snoozed, and the items closed in the last week", () => {
     const overview = buildOverview(
       [
         item({ id: "open-unread" }),
         item({ id: "open-read", readAt: NOW - 1 }),
         item({ id: "snoozed-late", status: "snoozed", snoozedUntil: NOW + 5 * HOUR }),
         item({ id: "snoozed-soon", status: "snoozed", snoozedUntil: NOW + HOUR }),
-        item({ id: "closed-old", status: "closed", closedAt: NOW - 30 * HOUR, closeReason: "answered" }),
+        item({ id: "closed-old", status: "closed", closedAt: NOW - 8 * 24 * HOUR, closeReason: "answered" }),
         item({ id: "closed-1", status: "closed", closedAt: NOW - 3 * HOUR, closeReason: "done" }),
         item({ id: "closed-2", status: "closed", closedAt: NOW - 1 * HOUR, closeReason: "answered" }),
         item({ id: "archived", status: "closed", closedAt: NOW - 1, closeReason: "archived" }),
@@ -57,21 +57,28 @@ describe("buildOverview", () => {
     );
     expect(overview.open.map((it) => it.id)).toEqual(["open-unread", "open-read"]);
     expect(overview.snoozed.map((it) => it.id)).toEqual(["snoozed-soon", "snoozed-late"]);
-    expect(overview.recentlyClosed.map((it) => it.id)).toEqual(["closed-2", "closed-1"]);
+    expect(overview.closed.map((it) => it.id)).toEqual(["closed-2", "closed-1"]);
     expect(overview.snoozedCount).toBe(2);
     expect(overview.unreadCount).toBe(1);
     expect(overview.detection).toEqual(DETECTION);
   });
 
-  it("shows at most three closed items", () => {
-    const closed = [1, 2, 3, 4].map((n) =>
-      item({ id: `c${n}`, status: "closed", closedAt: NOW - n * HOUR, closeReason: "done" }),
+  it("shows at most RECENT_CLOSED_LIMIT closed items, newest first", () => {
+    const closed = Array.from({ length: RECENT_CLOSED_LIMIT + 2 }, (_, n) =>
+      item({ id: `c${n}`, status: "closed", closedAt: NOW - (n + 1) * 60_000, closeReason: "done" }),
     );
-    expect(buildOverview(closed, NOW, DETECTION).recentlyClosed.map((it) => it.id)).toEqual([
-      "c1",
-      "c2",
-      "c3",
-    ]);
+    const ids = buildOverview(closed, NOW, DETECTION).closed.map((it) => it.id);
+    expect(ids).toHaveLength(RECENT_CLOSED_LIMIT);
+    expect(ids.slice(0, 2)).toEqual(["c0", "c1"]);
+  });
+
+  it("carries the excerpt, the answer, and the parent thread", () => {
+    const [home] = buildOverview(
+      [item({ excerpt: "Should I ship?", answer: null, parentThreadId: "thr_parent" })],
+      NOW,
+      DETECTION,
+    ).open;
+    expect(home).toMatchObject({ excerpt: "Should I ship?", answer: null, parentThreadId: "thr_parent" });
   });
 
   it("returns what the contract accepts, a card's decisions included", () => {

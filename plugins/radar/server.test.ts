@@ -1166,7 +1166,7 @@ describe("Home RPC (home_*)", () => {
   type Overview = {
     open: { id: string; readAt: number | null }[];
     snoozed: { id: string }[];
-    recentlyClosed: { id: string }[];
+    closed: { id: string }[];
     snoozedCount: number;
     detection: { enabled: boolean };
   };
@@ -1196,7 +1196,7 @@ describe("Home RPC (home_*)", () => {
     expect(view.open.map((item) => item.id)).toEqual([first.id]);
     expect(view.open[0]!.readAt).toBe(T0 + 1_000);
     expect(view.snoozed.map((item) => item.id)).toEqual([second.id]);
-    expect(view.recentlyClosed.map((item) => item.id)).toEqual([third.id]);
+    expect(view.closed.map((item) => item.id)).toEqual([third.id]);
     expect(view.detection.enabled).toBe(false);
 
     // Waking puts it back; a Home write sends the same "items-changed" signal.
@@ -1222,6 +1222,70 @@ describe("Home RPC (home_*)", () => {
     expect(byId.get(gone.id)).toMatchObject({ status: "closed", closeReason: "dismissed" });
     expect(byId.get(noise.id)).toMatchObject({ status: "closed", closeReason: "rejected" });
     expect(t.sentText(0)).toContain("Option B");
+  });
+
+  it("steers the thread and keeps the item open", async () => {
+    const t = await setup();
+    const item = await ask(t, "Pick a host?", "decide");
+    expect(await t.harness.behavior.callRpc("home_steer", { id: item.id, text: "  Use the cheaper one.  " })).toEqual({ ok: true });
+    expect(t.sentText()).toBe(`[Inbox] Steer on ${item.id}: Pick a host?\n\nUse the cheaper one.`);
+    expect((await overview(t)).open.map((open) => open.id)).toEqual([item.id]);
+    expect(await refusal(t.harness.behavior.callRpc("home_steer", { id: item.id, text: "   " }))).not.toBeNull();
+  });
+
+  it("closes without a message, and hands an item to the parent thread", async () => {
+    const t = await setup({ parents: { thr_a: "thr_parent" } });
+    const quiet = await ask(t, "Handled elsewhere?", "approve");
+    const handed = await ask(t, "Parent decides?", "decide");
+    const sent = t.sends().length;
+    expect(await t.harness.behavior.callRpc("home_close", { id: quiet.id })).toEqual({ ok: true });
+    expect(t.sends()).toHaveLength(sent);
+    expect(await t.harness.behavior.callRpc("home_hand_to_parent", { id: handed.id })).toEqual({ ok: true });
+    expect((t.sends().at(-1) as { threadId: string }).threadId).toBe("thr_parent");
+
+    const all = (await t.harness.behavior.callRpc("items_list", { includeClosed: true })) as { items: Item[] };
+    const byId = new Map(all.items.map((one) => [one.id, one]));
+    expect(byId.get(quiet.id)).toMatchObject({ status: "closed", closeReason: "closed" });
+    expect(byId.get(handed.id)).toMatchObject({ status: "closed", closeReason: "handed" });
+    expect(await refusal(t.harness.behavior.callRpc("home_close", { id: quiet.id }))).toMatch(/already closed/);
+  });
+
+  it("cancels a decision card on Done, so its thread does not wait", async () => {
+    const t = await setup();
+    await t.harness.behavior.emitThreadEvent("interaction.pending", { thread: t.thread("thr_c"), interaction: card({ threadId: "thr_c" }) as never });
+    const [item] = await t.list();
+    expect(await t.harness.behavior.callRpc("home_close", { id: item!.id })).toEqual({ ok: true });
+    expect(t.calls("threads.interactions.cancel")).toHaveLength(1);
+    expect(t.sends()).toHaveLength(0);
+    const all = (await t.harness.behavior.callRpc("items_list", { includeClosed: true })) as { items: Item[] };
+    expect(all.items[0]).toMatchObject({ status: "closed", closeReason: "closed" });
+  });
+
+  it("reads the thread's newest agent messages for the timeline, oldest first", async () => {
+    const t = await setup();
+    const item = await ask(t, "Timeline?");
+    const agent = (seq: number, text: string, extra: Record<string, unknown> = {}) => ({
+      seq, createdAt: T0 + seq, type: "item/completed", data: { item: { type: "agentMessage", text }, ...extra },
+    });
+    const rows = [
+      agent(1, "First"),
+      { seq: 2, createdAt: T0 + 2, type: "item/completed", data: { item: { type: "toolCall" } } },
+      agent(3, "A sub-agent", { parentToolCallId: "t1" }),
+      agent(4, "   "),
+      ...Array.from({ length: 9 }, (_, n) => agent(10 + n, `Message ${n}`)),
+    ];
+    t.harness.sdk.stub("threads.events.list", async () => [...rows].reverse() as never);
+    const { messages } = (await t.harness.behavior.callRpc("home_timeline", { id: item.id })) as {
+      messages: { seq: number; text: string }[];
+    };
+    expect(messages.map((message) => message.seq)).toEqual([11, 12, 13, 14, 15, 16, 17, 18]);
+    expect(messages[0]!.text).toBe("Message 1");
+
+    t.harness.sdk.stub("threads.events.list", async () => {
+      throw new Error("down");
+    });
+    expect(await t.harness.behavior.callRpc("home_timeline", { id: item.id })).toEqual({ messages: [] });
+    expect(await refusal(t.harness.behavior.callRpc("home_timeline", { id: "inb_missing" }))).toMatch(/no inbox item/);
   });
 
   it("refuses an answer with no choice or two, and a snooze into the past", async () => {

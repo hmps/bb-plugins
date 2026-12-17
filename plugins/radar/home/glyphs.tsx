@@ -197,3 +197,161 @@ export function ReplyGlyph(props: GlyphProps) {
     </Glyph>
   );
 }
+
+/** Lucide `alarm-clock`: snooze. */
+export function AlarmGlyph(props: GlyphProps) {
+  return (
+    <Glyph name="alarm" {...props}>
+      <circle cx="12" cy="13" r="8" />
+      <path d="M12 9v4l2 2" />
+      <path d="M5 3 2 6" />
+      <path d="m22 6-3-3" />
+      <path d="M6.38 18.7 4 21" />
+      <path d="M17.64 18.67 20 21" />
+    </Glyph>
+  );
+}
+
+/** Lucide `ellipsis`: more actions. */
+export function EllipsisGlyph(props: GlyphProps) {
+  return (
+    <Glyph name="ellipsis" {...props}>
+      <circle cx="12" cy="12" r="1" />
+      <circle cx="19" cy="12" r="1" />
+      <circle cx="5" cy="12" r="1" />
+    </Glyph>
+  );
+}
+
+/** Lucide `sparkle`: the agent's own words. */
+export function SparkleGlyph(props: GlyphProps) {
+  return (
+    <Glyph name="sparkle" {...props}>
+      <path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z" />
+    </Glyph>
+  );
+}
+
+/** Lucide `message-square-text`: steer, and an agent message. */
+export function MessageGlyph(props: GlyphProps) {
+  return (
+    <Glyph name="message" {...props}>
+      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+      <path d="M13 8H7" />
+      <path d="M17 12H7" />
+    </Glyph>
+  );
+}
+
+/** Lucide `square-pen`: new chat. */
+export function PenGlyph(props: GlyphProps) {
+  return (
+    <Glyph name="pen" {...props}>
+      <path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+      <path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z" />
+    </Glyph>
+  );
+}
+
+/** Lucide `arrow-left`. */
+export function ArrowLeftGlyph(props: GlyphProps) {
+  return (
+    <Glyph name="arrow-left" {...props}>
+      <path d="m12 19-7-7 7-7" />
+      <path d="M19 12H5" />
+    </Glyph>
+  );
+}
+
+/** Lucide `arrow-up`: send. */
+export function ArrowUpGlyph(props: GlyphProps) {
+  return (
+    <Glyph name="arrow-up" {...props}>
+      <path d="m5 12 7-7 7 7" />
+      <path d="M12 19V5" />
+    </Glyph>
+  );
+}
+
+/** Lucide `chevron-up`. */
+export function ChevronUpGlyph(props: GlyphProps) {
+  return (
+    <Glyph name="chevron-up" {...props}>
+      <path d="m18 15-6-6-6 6" />
+    </Glyph>
+  );
+}
+
+/** Lucide `archive`. */
+export function ArchiveGlyph(props: GlyphProps) {
+  return (
+    <Glyph name="archive" {...props}>
+      <rect width="20" height="5" x="2" y="3" rx="1" />
+      <path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8" />
+      <path d="M10 12h4" />
+    </Glyph>
+  );
+}
+
+/** Lucide `eye-off`: don't show again. */
+export function EyeOffGlyph(props: GlyphProps) {
+  return (
+    <Glyph name="eye-off" {...props}>
+      <path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49" />
+      <path d="M14.084 14.158a3 3 0 0 1-4.242-4.242" />
+      <path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143" />
+      <path d="m2 2 20 20" />
+    </Glyph>
+  );
+}
+
+/** Lucide `user`: waiting on you. */
+export function UserGlyph(props: GlyphProps) {
+  return (
+    <Glyph name="user" {...props}>
+      <path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2" />
+      <circle cx="12" cy="7" r="4" />
+    </Glyph>
+  );
+}
+
+/** Lucide `circle-help`: the agent asked. */
+export function AskGlyph(props: GlyphProps) {
+  return (
+    <Glyph name="ask" {...props}>
+      <circle cx="12" cy="12" r="10" />
+      <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
+      <path d="M12 17h.01" />
+    </Glyph>
+  );
+}
+
+/** Lucide `radar`: the empty state. */
+export function RadarGlyph(props: GlyphProps) {
+  return (
+    <Glyph name="radar" {...props}>
+      <path d="M19.07 4.93A10 10 0 0 0 6.99 3.34" />
+      <path d="M4 6h.01" />
+      <path d="M2.29 9.62A10 10 0 1 0 21.31 8.35" />
+      <path d="M16.24 7.76A6 6 0 1 0 8.23 16.67" />
+      <path d="M12 18h.01" />
+      <path d="M17.99 11.66A6 6 0 0 1 15.77 16.67" />
+      <circle cx="12" cy="12" r="2" />
+      <path d="m13.41 10.59 5.66-5.66" />
+    </Glyph>
+  );
+}
+
+/** Lucide `list`: the focus view's item list on a narrow pane. */
+export function ListGlyph(props: GlyphProps) {
+  return (
+    <Glyph name="list" {...props}>
+      <path d="M3 12h.01" />
+      <path d="M3 18h.01" />
+      <path d="M3 6h.01" />
+      <path d="M8 12h13" />
+      <path d="M8 18h13" />
+      <path d="M8 6h13" />
+    </Glyph>
+  );
+}

@@ -20,6 +20,7 @@ import {
   type BbPluginApi,
 } from "@get-bb/plugin-sdk";
 import { join } from "node:path";
+import { TIMELINE_LIMIT, type TimelineMessage } from "./home/contract";
 import { buildOverview } from "./home/overview";
 import { z } from "zod";
 import {
@@ -81,6 +82,8 @@ const ANSWER_EVENT_PAGE = 100;
 /** Closed items home_overview reads to find the few closed in the last day. */
 const HOME_CLOSED_SCAN = 100;
 const HOME_OK = { ok: true as const };
+/** The longest agent message the focus view timeline shows. */
+const TIMELINE_TEXT_MAX = 2_000;
 /** Events per read when finding an ask's message; the server allows 100. */
 const MESSAGE_EVENT_PAGE = 100;
 /** Pages read back at most when finding an ask's message. */
@@ -288,6 +291,12 @@ export function examplesGuidance(examples: readonly RejectedExample[]): string {
     (example) => `- ${example.kind} (${example.source}): "${clip(example.question, 160)}". Reason: ${clip(example.reason, 240)}`,
   );
   return `The user rejected these inbox items. Do not send items like them:\n${lines.join("\n")}`;
+}
+
+/** To the source thread, from the Steer box on Home. The item stays open. */
+export function steerMessage(item: Item, text: string): string {
+  const ref = item.ref ? ` (ref: ${item.ref})` : "";
+  return `[Inbox] Steer on ${item.id}${ref}: ${item.question}\n\n${text}`;
 }
 
 export function handMessage(item: Item, note: string | undefined): string {
@@ -1064,7 +1073,7 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
       return closeItem(item.id, "done", cleanNote ?? null);
     }
 
-    async function dismissItemUnlocked(id: string): Promise<Item> {
+    async function dismissItemUnlocked(id: string, reason: "dismissed" | "closed" = "dismissed"): Promise<Item> {
       const item = liveItem(id);
       if (item.source === "card" && item.card) {
         try {
@@ -1081,8 +1090,8 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
       }
       // No message: a dismiss only removes the item. A cancelled card ends the
       // agent's waiting request_decisions call with the decisions plugin's
-      // own "dismissed" result.
-      return closeItem(item.id, "dismissed");
+      // own "dismissed" result. Done on Home is the same, with its own reason.
+      return closeItem(item.id, reason);
     }
 
     async function rejectItemUnlocked(id: string, reason: string): Promise<Item> {
@@ -1166,8 +1175,41 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
     const answerItem = (input: Parameters<typeof answerItemUnlocked>[0]) => exclusive(input.id, () => answerItemUnlocked(input));
     const doneItem = (id: string, note: string | undefined) => exclusive(id, () => doneItemUnlocked(id, note));
     const dismissItem = (id: string) => exclusive(id, () => dismissItemUnlocked(id));
+    /** Done on Home: close without a message; a card is cancelled like a dismiss. */
+    const closeOnHome = (id: string) => exclusive(id, () => dismissItemUnlocked(id, "closed"));
     const rejectItem = (id: string, reason: string) => exclusive(id, () => rejectItemUnlocked(id, reason));
     const handToParent = (id: string, note: string | undefined) => exclusive(id, () => handToParentUnlocked(id, note));
+    const steerItem = (id: string, text: string) =>
+      exclusive(id, async () => {
+        const item = liveItem(id);
+        await sendToThread(item.threadId, steerMessage(item, text.trim()));
+      });
+
+    /** The newest agent messages of a thread, oldest first, for the focus view. */
+    async function timeline(threadId: string): Promise<TimelineMessage[]> {
+      let rows: MessageEventRow[];
+      try {
+        rows = await bb.sdk.threads.events.list({
+          threadId,
+          types: ["item/completed"],
+          order: "desc",
+          limit: String(MESSAGE_EVENT_PAGE),
+          signal: lifetime.signal,
+        });
+      } catch (error) {
+        bb.log.warn(`timeline: ${threadId}: ${errorMessage(error)}`);
+        return [];
+      }
+      const messages: TimelineMessage[] = [];
+      for (const row of rows) {
+        if (!isAgentMessage(row)) continue;
+        const text = (row.data as { item?: { text?: unknown } }).item?.text;
+        if (typeof text !== "string" || text.trim() === "") continue;
+        messages.push({ seq: row.seq, at: row.createdAt, text: clip(text.trim(), TIMELINE_TEXT_MAX) });
+        if (messages.length === TIMELINE_LIMIT) break;
+      }
+      return messages.reverse();
+    }
 
     function closeById(id: string, reason: string | undefined): Item {
       liveItem(id);
@@ -1404,6 +1446,23 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
       async home_reject({ id, reason }) {
         await rejectItem(id, reason);
         return HOME_OK;
+      },
+      async home_steer({ id, text }) {
+        await steerItem(id, text);
+        return HOME_OK;
+      },
+      async home_close({ id }) {
+        await closeOnHome(id);
+        return HOME_OK;
+      },
+      async home_hand_to_parent({ id }) {
+        await handToParent(id, undefined);
+        return HOME_OK;
+      },
+      async home_timeline({ id }) {
+        const item = store.get(id);
+        if (item === null) refuse("not_found", `no inbox item ${id}`);
+        return { messages: await timeline(item.threadId) };
       },
     });
 
