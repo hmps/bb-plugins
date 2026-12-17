@@ -1073,7 +1073,7 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
       return closeItem(item.id, "done", cleanNote ?? null);
     }
 
-    async function dismissItemUnlocked(id: string): Promise<Item> {
+    async function dismissItemUnlocked(id: string, reason: "dismissed" | "closed" = "dismissed"): Promise<Item> {
       const item = liveItem(id);
       if (item.source === "card" && item.card) {
         try {
@@ -1090,8 +1090,8 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
       }
       // No message: a dismiss only removes the item. A cancelled card ends the
       // agent's waiting request_decisions call with the decisions plugin's
-      // own "dismissed" result.
-      return closeItem(item.id, "dismissed");
+      // own "dismissed" result. Done on Home is the same, with its own reason.
+      return closeItem(item.id, reason);
     }
 
     async function rejectItemUnlocked(id: string, reason: string): Promise<Item> {
@@ -1175,6 +1175,8 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
     const answerItem = (input: Parameters<typeof answerItemUnlocked>[0]) => exclusive(input.id, () => answerItemUnlocked(input));
     const doneItem = (id: string, note: string | undefined) => exclusive(id, () => doneItemUnlocked(id, note));
     const dismissItem = (id: string) => exclusive(id, () => dismissItemUnlocked(id));
+    /** Done on Home: close without a message; a card is cancelled like a dismiss. */
+    const closeOnHome = (id: string) => exclusive(id, () => dismissItemUnlocked(id, "closed"));
     const rejectItem = (id: string, reason: string) => exclusive(id, () => rejectItemUnlocked(id, reason));
     const handToParent = (id: string, note: string | undefined) => exclusive(id, () => handToParentUnlocked(id, note));
     const steerItem = (id: string, text: string) =>
@@ -1449,8 +1451,8 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
         await steerItem(id, text);
         return HOME_OK;
       },
-      home_close({ id }) {
-        closeById(id, "closed on Home");
+      async home_close({ id }) {
+        await closeOnHome(id);
         return HOME_OK;
       },
       async home_hand_to_parent({ id }) {

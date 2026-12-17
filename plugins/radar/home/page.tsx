@@ -411,11 +411,12 @@ function TextBox({
   const send = async () => {
     if (canSend && (await onSubmit(value))) setText("");
   };
-  const onKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+  const onKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
     if (event.key === "Escape") {
+      // Also from the buttons: the page's key handler skips a handled event.
       event.preventDefault();
       onCancel();
-    } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+    } else if (event.target === inputRef.current && event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
       event.preventDefault();
       void send();
     }
@@ -424,6 +425,7 @@ function TextBox({
   return (
     <div
       data-testid={testId}
+      onKeyDown={onKeyDown}
       className="overflow-hidden rounded-xl border border-border transition-colors duration-150 focus-within:ring-1 focus-within:ring-ring focus-within:ring-inset"
     >
       <p className="px-4 pt-3 pb-1 text-xs text-muted-foreground">{label}</p>
@@ -436,7 +438,6 @@ function TextBox({
         autoFocus
         placeholder={placeholder}
         onChange={(event) => setText(event.target.value)}
-        onKeyDown={onKeyDown}
         className="block field-sizing-content min-h-14 w-full resize-y bg-transparent px-4 py-1 text-sm leading-relaxed text-foreground placeholder:text-muted-foreground/80 focus-visible:outline-none"
       />
       <div className="flex items-center justify-end gap-2 px-4 pt-1 pb-3">
@@ -662,9 +663,11 @@ function MoreItems({
       <button type="button" role="menuitem" className={MENU_ITEM} onClick={pick(() => actions.openThread(item))}>
         Open thread <kbd className="text-xs text-muted-foreground">O</kbd>
       </button>
-      <button type="button" role="menuitem" className={MENU_ITEM} onClick={pick(() => void actions.hand(item))}>
-        Hand to parent thread
-      </button>
+      {item.parentThreadId && (
+        <button type="button" role="menuitem" className={MENU_ITEM} onClick={pick(() => void actions.hand(item))}>
+          Hand to parent thread
+        </button>
+      )}
       <div role="separator" className="my-1 h-px bg-border" />
       <button
         type="button"
@@ -852,7 +855,7 @@ function ItemCard({
             )}
           </MenuButton>
           <span className="flex-1" />
-          {kind !== "do" && (
+          {primary?.type !== "done" && (
             <button type="button" disabled={busy} onClick={() => void actions.done(item)} className={cn(BUTTON, OUTLINE)}>
               <CheckGlyph className="size-3.5" />
               Done
@@ -1505,6 +1508,10 @@ function HomePage(_props: PluginNavPanelProps) {
   const tabs = useMemo(() => projectTabs(allOpen), [allOpen]);
   // A tab whose items all closed falls back to "All".
   const currentTab = tabs.some((entry) => entry.key === tab) ? tab : ALL_TAB;
+  // Keep the fallback: a new ask in the old project must not switch the tab back.
+  useEffect(() => {
+    if (overview && currentTab !== tab) setTab(currentTab);
+  }, [overview, currentTab, tab]);
   const tabLabel = currentTab === ALL_TAB ? "All projects" : (tabs.find((entry) => entry.key === currentTab)?.label ?? "");
   const open = useMemo(() => allOpen.filter((item) => inTab(item, currentTab)), [allOpen, currentTab]);
   const snoozed = useMemo(
@@ -1566,6 +1573,9 @@ function HomePage(_props: PluginNavPanelProps) {
     });
 
   const run = async (item: HomeItem, step: Step): Promise<boolean> => {
+    // Read the neighbours now: a refresh can drop the item before the call returns.
+    const nextActive = neighbourOf(openRef.current.map((candidate) => candidate.id), item.id);
+    const nextFocus = neighbourOf(listsRef.current.needs.map((candidate) => candidate.id), item.id);
     setBusy(item.id, true);
     try {
       await step.call();
@@ -1577,14 +1587,12 @@ function HomePage(_props: PluginNavPanelProps) {
     setBusy(item.id, false);
     if (step.effect !== "stay") {
       // The item leaves the list: the next card (or the one above) takes over.
-      const ids = openRef.current.map((candidate) => candidate.id);
-      setActiveId((current) => (current === item.id ? neighbourOf(ids, item.id) : current));
+      setActiveId((current) => (current === item.id ? nextActive : current));
       setBox((current) => (current?.id === item.id ? null : current));
       // In the focus view, move on to the next item that needs you.
       const current = focusRef.current;
       if (current?.id === item.id && current.segment === "needs") {
-        const next = neighbourOf(listsRef.current.needs.map((candidate) => candidate.id), item.id);
-        setFocus(next ? { id: next, segment: "needs" } : null);
+        setFocus(nextFocus ? { id: nextFocus, segment: "needs" } : null);
       }
       if (item.status === "snoozed") removeSnoozedItem(item.id);
       else removeOpenItem(item.id, step.effect === "close", Date.now());

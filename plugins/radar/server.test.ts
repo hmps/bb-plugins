@@ -1250,6 +1250,17 @@ describe("Home RPC (home_*)", () => {
     expect(await refusal(t.harness.behavior.callRpc("home_close", { id: quiet.id }))).toMatch(/already closed/);
   });
 
+  it("cancels a decision card on Done, so its thread does not wait", async () => {
+    const t = await setup();
+    await t.harness.behavior.emitThreadEvent("interaction.pending", { thread: t.thread("thr_c"), interaction: card({ threadId: "thr_c" }) as never });
+    const [item] = await t.list();
+    expect(await t.harness.behavior.callRpc("home_close", { id: item!.id })).toEqual({ ok: true });
+    expect(t.calls("threads.interactions.cancel")).toHaveLength(1);
+    expect(t.sends()).toHaveLength(0);
+    const all = (await t.harness.behavior.callRpc("items_list", { includeClosed: true })) as { items: Item[] };
+    expect(all.items[0]).toMatchObject({ status: "closed", closeReason: "closed" });
+  });
+
   it("reads the thread's newest agent messages for the timeline, oldest first", async () => {
     const t = await setup();
     const item = await ask(t, "Timeline?");

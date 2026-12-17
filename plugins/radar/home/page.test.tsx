@@ -322,6 +322,36 @@ describe("page layout", () => {
     expect(screen.getByRole("tab", { name: /No project/ }).getAttribute("aria-selected")).toBe("true");
   });
 
+  it("stays on All when the picked project's last item closes and a new one comes", async () => {
+    const api = item({ id: "inb_api", question: "Ask api", projectId: "p2", projectName: "api" });
+    const rpc = rpcFor(overview({ open: [ITEMS.decide, api] }));
+    // A new ask in the api project arrives with the refresh after the close.
+    let closed = false;
+    const later = item({ id: "inb_api2", question: "Ask api again", projectId: "p2", projectName: "api" });
+    const slot = renderHome({
+      rpc: {
+        ...rpc,
+        home_close: (input: unknown) => {
+          closed = true;
+          return rpc.home_close(input);
+        },
+        home_overview: () => {
+          const view = rpc.home_overview();
+          return closed ? { ...view, open: [...view.open, later] } : view;
+        },
+      },
+    });
+    fireEvent.click(await screen.findByRole("tab", { name: /api/ }));
+    fireEvent.click(within(card("Ask api")).getByRole("button", { name: "Done" }));
+    await waitFor(() => expect(screen.queryByRole("article", { name: "Ask api again" })).toBeTruthy());
+    expect(callsTo(slot, "home_close")).toEqual([{ id: "inb_api" }]);
+    expect(screen.getByRole("tab", { name: /All/ }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getAllByTestId("home-card").map((it) => it.getAttribute("aria-label"))).toEqual([
+      "Ship it now?",
+      "Ask api again",
+    ]);
+  });
+
   it("shows the empty state with today's closed items and working threads", async () => {
     const closed = { ...CLOSED, closedAt: Date.now() };
     renderHome({ rpc: rpcFor(overview({ open: [], closed: [closed] })) });
@@ -393,6 +423,15 @@ describe("card content", () => {
 
     fireEvent.click(within(view).getByTestId("home-primary"));
     await waitFor(() => expect(callsTo(slot, "home_answer")).toEqual([{ id: "inb_approve", text: "Deploy it" }]));
+  });
+
+  it("keeps Done on a to-do whose primary button answers", async () => {
+    const todo = item({ id: "inb_do2", kind: "do", question: "Run the migration?", recommendation: "Run pnpm migrate" });
+    const slot = renderHome({ rpc: rpcFor(overview({ open: [todo] })) });
+    const view = await screen.findByRole("article", { name: "Run the migration?" });
+    expect(within(view).getByTestId("home-primary").textContent).toBe("Run pnpm migrate");
+    fireEvent.click(within(view).getByRole("button", { name: "Done" }));
+    await waitFor(() => expect(callsTo(slot, "home_done")).toEqual([{ id: "inb_do2" }]));
   });
 
   it("marks a to-do done with its primary button, and it has no separate Done", async () => {
@@ -491,9 +530,13 @@ describe("card actions", () => {
     );
   });
 
-  it("hands an item to the parent thread", async () => {
-    const slot = renderHome();
+  it("hands an item to the parent thread, only when it has one", async () => {
+    const open = [{ ...ITEMS.decide, parentThreadId: "thr_parent" }, ITEMS.card];
+    const slot = renderHome({ rpc: rpcFor(overview({ open })) });
     await screen.findAllByTestId("home-card");
+    fireEvent.click(within(card("Pick a database")).getByRole("button", { name: "More" }));
+    expect(screen.queryByRole("menuitem", { name: "Hand to parent thread" })).toBeNull();
+    press("Escape");
     fireEvent.click(within(card("Ship it now?")).getByRole("button", { name: "More" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "Hand to parent thread" }));
     await waitFor(() => expect(callsTo(slot, "home_hand_to_parent")).toEqual([{ id: "inb_decide" }]));
@@ -724,6 +767,16 @@ describe("focus view", () => {
     expect(screen.getByTestId("home-focus-title").textContent).toBe("Ship it now?");
   });
 
+  it("closes the reason box with Escape from its buttons, and stays in the focus view", async () => {
+    renderHome();
+    fireEvent.click((await screen.findAllByTestId("home-card-title"))[0]!);
+    fireEvent.click(screen.getByRole("button", { name: "Don't show again" }));
+    const box = screen.getByTestId("home-reject-box");
+    press("Escape", within(box).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByTestId("home-reject-box")).toBeNull();
+    expect(screen.getByTestId("home-focus")).toBeTruthy();
+  });
+
   it("shows a closed item with its answer and no actions", async () => {
     const answered = { ...CLOSED, answer: "Call it radar" };
     renderHome({ rpc: rpcFor(overview({ closed: [answered] })) });
@@ -843,8 +896,9 @@ describe("focus lists", () => {
     const answered = item({ id: "a", threadId: "thr_run", closeReason: "answered" });
     const archived = item({ id: "b", threadId: "thr_run", closeReason: "dismissed" });
     const idle = item({ id: "c", threadId: "thr_idle", closeReason: "done" });
-    const { inProgress, done } = splitClosed([answered, archived, idle], new Set(["thr_run"]));
-    expect(inProgress.map((it) => it.id)).toEqual(["a"]);
+    const handed = item({ id: "d", threadId: "thr_idle", parentThreadId: "thr_run", closeReason: "handed" });
+    const { inProgress, done } = splitClosed([answered, archived, idle, handed], new Set(["thr_run"]));
+    expect(inProgress.map((it) => it.id)).toEqual(["a", "d"]);
     expect(done.map((it) => it.id)).toEqual(["b", "c"]);
   });
 

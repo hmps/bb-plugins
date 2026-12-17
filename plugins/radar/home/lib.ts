@@ -352,16 +352,18 @@ const ACTED = new Set(["answered", "done", "handed"]);
 
 /**
  * Splits the closed items into "In progress" (the user acted, and the thread
- * runs now) and "Closed" (the rest).
+ * that has it runs now) and "Closed" (the rest).
  */
-export function splitClosed<T extends Pick<HomeItem, "threadId" | "closeReason">>(
+export function splitClosed<T extends Pick<HomeItem, "threadId" | "closeReason"> & { parentThreadId?: string | null }>(
   closed: readonly T[],
   runningThreadIds: ReadonlySet<string>,
 ): { inProgress: T[]; done: T[] } {
   const inProgress: T[] = [];
   const done: T[] = [];
   for (const item of closed) {
-    if (ACTED.has(item.closeReason ?? "") && runningThreadIds.has(item.threadId)) inProgress.push(item);
+    // A handed item is in the parent thread's hands.
+    const owner = item.closeReason === "handed" ? (item.parentThreadId ?? item.threadId) : item.threadId;
+    if (ACTED.has(item.closeReason ?? "") && runningThreadIds.has(owner)) inProgress.push(item);
     else done.push(item);
   }
   return { inProgress, done };
