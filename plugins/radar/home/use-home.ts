@@ -77,7 +77,7 @@ export function requestRefresh(rpc: HomeRpc): void {
 
 /**
  * Take an item off the open list at once, before the reload confirms it.
- * `closed` moves it to the struck-through "recently closed" rows.
+ * `closed` moves it to the top of the closed list.
  */
 export function removeOpenItem(id: string, closed: boolean, now: number): void {
   const overview = state.overview;
@@ -85,9 +85,9 @@ export function removeOpenItem(id: string, closed: boolean, now: number): void {
   const item = overview.open.find((candidate) => candidate.id === id);
   if (!item) return;
   const open = overview.open.filter((candidate) => candidate.id !== id);
-  const recentlyClosed: HomeItem[] = closed
-    ? [{ ...item, status: "closed", closedAt: now }, ...overview.recentlyClosed].slice(0, 3)
-    : overview.recentlyClosed;
+  const closedItems: HomeItem[] = closed
+    ? [{ ...item, status: "closed", closedAt: now }, ...overview.closed]
+    : overview.closed;
   // Not closed means snoozed: it waits in the snoozed group until the reload.
   const snoozed = closed ? overview.snoozed : [...overview.snoozed, { ...item, status: "snoozed" }];
   setState({
@@ -96,7 +96,7 @@ export function removeOpenItem(id: string, closed: boolean, now: number): void {
       ...overview,
       open,
       snoozed,
-      recentlyClosed,
+      closed: closedItems,
       snoozedCount: snoozed.length,
       unreadCount: open.filter((candidate) => candidate.readAt === null).length,
     },

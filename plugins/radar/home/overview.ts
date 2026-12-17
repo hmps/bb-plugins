@@ -2,7 +2,7 @@
 //
 // Pure: server.ts reads Radar's store and passes the items here. The page
 // gets the open items as cards, the snoozed ones in their own group, and the
-// few closed in the last day for the struck-through checklist rows.
+// closed in the last week for the focus view's In progress and Closed lists.
 import type { DetectionStatus, Item } from "../contract";
 import {
   RECENT_CLOSED_LIMIT,
@@ -45,6 +45,9 @@ export function toHomeItem(item: Item): HomeItem {
     closedAt: item.closedAt,
     closeReason: item.closeReason,
     messageSeq: item.messageSeq,
+    excerpt: item.excerpt,
+    answer: item.answer,
+    parentThreadId: item.parentThreadId,
   };
 }
 
@@ -59,7 +62,7 @@ export function buildOverview(
     .filter((item) => item.status === "snoozed")
     .sort((a, b) => (a.snoozedUntil ?? 0) - (b.snoozedUntil ?? 0))
     .map(toHomeItem);
-  const recentlyClosed = items
+  const closed = items
     .filter(
       (item) =>
         item.status === "closed" &&
@@ -74,7 +77,7 @@ export function buildOverview(
   return {
     open,
     snoozed,
-    recentlyClosed,
+    closed,
     snoozedCount: snoozed.length,
     unreadCount: open.filter((item) => item.readAt === null).length,
     detection,
