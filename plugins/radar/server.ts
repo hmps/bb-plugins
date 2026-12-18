@@ -1091,7 +1091,9 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
       // No message: a dismiss only removes the item. A cancelled card ends the
       // agent's waiting request_decisions call with the decisions plugin's
       // own "dismissed" result. Done on Home is the same, with its own reason.
-      return closeItem(item.id, reason);
+      const closed = closeItem(item.id, reason);
+      if (reason === "dismissed") store.logAction(item, "resolved", null);
+      return closed;
     }
 
     async function rejectItemUnlocked(id: string, reason: string): Promise<Item> {
@@ -1114,6 +1116,7 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
       }
       const example = store.addExample(item, cleanReason);
       const closed = closeItem(item.id, "rejected", example.reason);
+      store.logAction(item, "rejected", example.reason, example.id);
       // The item is closed and the example stored; a failed message must not
       // undo that, but the user must see it.
       const failed: string[] = [];
@@ -1719,6 +1722,30 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
                   ? `Rejected ${item.id}; stored the reason as an example.`
                   : `${item.id} had already closed (${item.closeReason ?? "closed"}); no example stored.`,
               );
+            },
+          }),
+          log: cliCommand({
+            summary: "List the Already resolved and Don't show again actions (newest first)",
+            options: {
+              json,
+              action: { type: "string", description: "Only this action: resolved or rejected" },
+              limit: { type: "integer", min: 1, max: 1000, default: 50, description: "At most this many rows (1-1000, default 50)" },
+            },
+            run({ options }) {
+              const action = options.action;
+              if (action !== undefined && action !== "resolved" && action !== "rejected") {
+                throw new PluginCliError("--action: use resolved or rejected", { code: "invalid_input" });
+              }
+              const limit = options.limit;
+              const rows = store.listActions({ action, limit });
+              if (options.json) return { exitCode: 0, stdout: `${JSON.stringify(rows, null, 2)}\n` };
+              if (rows.length === 0) return { exitCode: 0, stdout: "No logged actions.\n" };
+              const lines = rows.map((row) => {
+                const head = `${new Date(row.at).toISOString()}  ${row.action}  ${row.itemId}  ${row.source}/${row.kind}  ${row.projectName ?? "-"}  ${row.threadId}  age ${Math.round(row.ageMs / 60000)}m`;
+                const tail = row.reason === null ? "" : `\n    reason: ${clip(row.reason, 200)}`;
+                return `${head}\n    ${clip(row.question, 120)}${tail}`;
+              });
+              return { exitCode: 0, stdout: `${lines.join("\n")}\n` };
             },
           }),
           "examples list": cliCommand({
