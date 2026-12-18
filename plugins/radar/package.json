@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-radar",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "type": "module",
   "engines": {
     "bb": ">=0.50",
@@ -8,7 +8,7 @@
   },
   "bb": {
     "name": "Radar",
-    "description": "One place for everything that waits on you, on the Home page, with project tabs and a focus view. Mirrors decision cards from every thread, gives agents an inbox_ask tool, detects asks in final replies with an optional OpenAI key, and pings once per new item. Answers and Steer text go back to the source thread. Archive is silent; \"Don't show again\" stores the reason as a labeled example that detection and agents read. Keeps the per-thread inbox and adds `bb inbox open|list|ask|close|dismiss|reject|examples`. Replaces the Inbox and Home plugins and imports their data.",
+    "description": "One place for everything that waits on you, on the Home page, with project tabs and a focus view. Mirrors decision cards from every thread, gives agents an inbox_ask tool, detects asks in final replies with an optional OpenAI key, and pings once per new item. Answers and Steer text go back to the source thread. \"Already resolved\" (E) is silent; \"Don't show again\" stores the reason as a labeled example that detection and agents read. Keeps the per-thread inbox and adds `bb inbox open|list|ask|close|dismiss|reject|examples|log`. Replaces the Inbox and Home plugins and imports their data.",
     "branding": {
       "icon": "./assets/inbox.svg"
     },
