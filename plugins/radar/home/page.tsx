@@ -7,7 +7,7 @@
 //     for the tabs that do not fit, and a quiet "N snoozed" link;
 //   - one card per open item: the agent's summary, the real content (the
 //     options, or the passage the ask came from), and an action bar with
-//     Done, Steer, and the recommended action as the one primary button.
+//     Done, Steer, and the recommended action as the one primary button.  A Steer is an answer: it closes the item.
 // A click on a card title opens the focus view in the same page: a list of
 // the items (Needs you / In progress / Closed) and the item's timeline, its
 // actions, and a Steer box. A "Chat" tab in bb's side panel shows a card's
@@ -684,7 +684,7 @@ function MoreItems({
 type BoxMode = "steer" | "reject";
 
 function steerLabel(item: HomeItem): string {
-  return `Sends to “${item.threadTitle ?? "the thread"}”. The item stays open.`;
+  return `Sends to “${item.threadTitle ?? "the thread"}”. The item closes as answered.`;
 }
 
 function RejectBox({
@@ -1641,7 +1641,7 @@ function HomePage(_props: PluginNavPanelProps) {
       }),
     steer: (item, text) =>
       run(item, {
-        effect: "stay",
+        effect: "close",
         call: () => rpc.call("home_steer", { id: item.id, text }),
         failure: "Could not send it",
         flash: `Sent to ${item.threadTitle ?? "the thread"}`,

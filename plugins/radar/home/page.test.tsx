@@ -466,13 +466,13 @@ describe("card actions", () => {
     await waitFor(() => expect(screen.queryByRole("article", { name: "Ship it now?" })).toBeNull());
   });
 
-  it("steers the source thread, and the item stays open", async () => {
+  it("steers the source thread, and the item leaves the page", async () => {
     const slot = renderHome();
     await screen.findAllByTestId("home-card");
     const decide = card("Ship it now?");
     fireEvent.click(within(decide).getByRole("button", { name: "Steer" }));
     const box = within(decide).getByTestId("home-steer-box");
-    expect(box.textContent).toContain("Sends to “Fix login”. The item stays open.");
+    expect(box.textContent).toContain("Sends to “Fix login”. The item closes as answered.");
     const input = within(box).getByRole("textbox", { name: "Steer" });
     expect(document.activeElement).toBe(input);
     fireEvent.change(input, { target: { value: "  Run the smoke test first.  " } });
@@ -482,7 +482,6 @@ describe("card actions", () => {
       expect(callsTo(slot, "home_steer")).toEqual([{ id: "inb_decide", text: "Run the smoke test first." }]),
     );
     await waitFor(() => expect(screen.queryByTestId("home-steer-box")).toBeNull());
-    expect(card("Ship it now?")).toBeTruthy();
     expect(screen.getByTestId("home-flash").textContent).toBe("Sent to Fix login");
   });
 
@@ -754,7 +753,7 @@ describe("focus view", () => {
     await waitFor(() => expect(callsTo(slot, "home_done")).toEqual([{ id: "inb_do" }]));
   });
 
-  it("steers from the docked box with Cmd+Enter, and the item stays", async () => {
+  it("steers from the docked box with Cmd+Enter, and the focus moves on", async () => {
     const slot = renderHome();
     fireEvent.click((await screen.findAllByTestId("home-card-title"))[0]!);
     press("r");
@@ -763,8 +762,7 @@ describe("focus view", () => {
     fireEvent.change(input, { target: { value: "Ship after lunch" } });
     fireEvent.keyDown(input, { key: "Enter", metaKey: true });
     await waitFor(() => expect(callsTo(slot, "home_steer")).toEqual([{ id: "inb_decide", text: "Ship after lunch" }]));
-    await waitFor(() => expect(input.value).toBe(""));
-    expect(screen.getByTestId("home-focus-title").textContent).toBe("Ship it now?");
+    await waitFor(() => expect(screen.getByTestId("home-focus-title").textContent).not.toBe("Ship it now?"));
   });
 
   it("closes the reason box with Escape from its buttons, and stays in the focus view", async () => {

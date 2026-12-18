@@ -144,7 +144,7 @@ export const homeRpcMethods = {
     input: idInput.extend({ reason: z.string().trim().min(1).max(REJECT_REASON_MAX) }),
     output: actionOutput,
   },
-  /** Send text to the item's thread. The item stays open. */
+  /** Send text to the item's thread. The item closes as answered. */
   home_steer: {
     input: idInput.extend({ text: z.string().trim().min(1).max(STEER_TEXT_MAX) }),
     output: actionOutput,
