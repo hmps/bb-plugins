@@ -1224,6 +1224,27 @@ describe("Home RPC (home_*)", () => {
     expect(t.sentText(0)).toContain("Option B");
   });
 
+  it("logs resolved and rejected items, sends no thread message for a resolve, and lists both", async () => {
+    const t = await setup();
+    const gone = await ask(t, "Gone?");
+    const noise = await ask(t, "Noise?");
+    const before = t.sends.length;
+    await t.harness.behavior.callRpc("home_dismiss", { id: gone.id });
+    expect(t.sends.length).toBe(before);
+    await t.harness.behavior.callRpc("home_reject", { id: noise.id, reason: "a status line" });
+
+    const rows = JSON.parse((await t.harness.behavior.runCli(["log", "--json"])).stdout) as Array<Record<string, unknown>>;
+    expect(rows.map((row) => [row.action, row.itemId, row.reason])).toEqual([
+      ["rejected", noise.id, "a status line"],
+      ["resolved", gone.id, null],
+    ]);
+    expect(rows[1]).toMatchObject({ question: "Gone?", source: "tool", threadId: gone.threadId });
+    const only = JSON.parse((await t.harness.behavior.runCli(["log", "--action", "resolved", "--json"])).stdout);
+    expect(only).toHaveLength(1);
+    expect((await t.harness.behavior.runCli(["log", "--action", "x"])).exitCode).not.toBe(0);
+    expect((await t.harness.behavior.runCli(["log"])).stdout).toContain("resolved");
+  });
+
   it("steers the thread and closes the item as answered", async () => {
     const t = await setup();
     const item = await ask(t, "Pick a host?", "decide");

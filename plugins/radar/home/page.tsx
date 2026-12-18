@@ -14,7 +14,7 @@
 // thread beside the page.
 //
 // Keyboard: j/k or the arrow keys move the active card (or the focused item
-// in the focus view), Enter opens the focus view, e archives, r opens the
+// in the focus view), Enter opens the focus view, e marks it already resolved, r opens the
 // Steer box, p opens the chat in the side panel, o opens the full thread, and
 // Escape closes a box, leaves the focus view, or clears the active card.
 //
@@ -627,7 +627,7 @@ function tomorrowMorning(now: number): number {
   return snoozeChoices(now).find((choice) => choice.label === "Tomorrow morning")!.until;
 }
 
-/** The rare actions: snooze until tomorrow, open, hand, and "Don't show again". */
+/** The rare actions: snooze until tomorrow, open, hand, "Already resolved" (E), and "Don't show again" (no key). */
 function MoreItems({
   item,
   now,
@@ -669,6 +669,11 @@ function MoreItems({
         </button>
       )}
       <div role="separator" className="my-1 h-px bg-border" />
+      {item.status !== "closed" && (
+        <button type="button" role="menuitem" className={MENU_ITEM} onClick={pick(() => void actions.archive(item))}>
+          Already resolved <kbd className="text-xs text-muted-foreground">E</kbd>
+        </button>
+      )}
       <button
         type="button"
         role="menuitem"
@@ -1398,7 +1403,7 @@ function FocusView({
             <span aria-hidden className="mx-1 h-5 w-px bg-border" />
             <button type="button" disabled={busy} onClick={() => void actions.archive(item)} className={cn(BUTTON, QUIET, "text-foreground")}>
               <ArchiveGlyph className="size-4" />
-              <span className="hidden @xl:inline">Archive</span>
+              <span className="hidden @xl:inline">Already resolved</span>
             </button>
             <button type="button" disabled={busy} onClick={() => void actions.done(item)} className={cn(BUTTON, QUIET, "text-foreground")}>
               <CheckGlyph className="size-4" />
@@ -1632,7 +1637,7 @@ function HomePage(_props: PluginNavPanelProps) {
     primary: (item, action) => (action.type === "done" ? done(item) : answer(item, action.input)),
     done,
     archive: (item) =>
-      run(item, { effect: "close", call: () => rpc.call("home_dismiss", { id: item.id }), failure: "Could not archive it" }),
+      run(item, { effect: "close", call: () => rpc.call("home_dismiss", { id: item.id }), failure: "Could not mark it resolved" }),
     snooze: (item, until) =>
       run(item, {
         effect: "snooze",

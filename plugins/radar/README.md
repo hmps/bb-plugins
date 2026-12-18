@@ -42,13 +42,15 @@ global inbox: there is no separate Inbox page.
   **Done**, **Steer**, and one primary button that sends the selected option
   or the recommendation. **Steer** sends text to the source thread and answers the item;
   it leaves "Needs you". **More** has: snooze until tomorrow, open the chat beside,
-  open the thread, hand to the parent thread, and **Don't show again**.
-  **Don't show again** rejects the item with a reason that trains detection.
+  open the thread, hand to the parent thread, **Already resolved** (`E`), and
+  **Don't show again** (no key). **Already resolved** removes the item from
+  "Needs you" at once. It sends no message and asks for no reason; use it when
+  you answered in the chat or the issue is fixed. **Don't show again** rejects the item with a reason that trains detection.
 - **Focus view:** a click on a card title (or `Enter`) opens two panes. The
   left pane lists **Needs you**, **In progress** (items you acted on whose
   thread still runs), and **Closed**, with ages. The right pane shows the
   recent agent messages, the ask, **Waiting on you** with the actions, and a
-  Steer box. The top bar has **Archive** and **Done**.
+  Steer box. The top bar has **Already resolved** and **Done**.
 - **Side panel:** a "Chat" tab that shows the live chat of a card's thread
   beside the page.
 
@@ -62,7 +64,7 @@ reconnect, and after each action.
 | `j` / `↓` | Make the next card active, scroll to it, and mark it read. In the focus view, show the next item. |
 | `k` / `↑` | Make the previous card active, or show the previous item. |
 | `Enter` | Open the active card in the focus view. |
-| `e` | Archive the active item. The next item becomes active. |
+| `e` | Already resolved: remove the active item, with no message. The next item becomes active. |
 | `s` | Snooze the active item until tomorrow morning. |
 | `r` | Open the Steer box of the active item. |
 | `p` | Open the active item's chat in the side panel. |
@@ -163,6 +165,18 @@ bb inbox examples list
 bb inbox examples delete rej_…
 ```
 
+### Action log
+
+Each **Already resolved** and **Don't show again** writes a row to a log:
+time, action (`resolved` or `rejected`), item id, kind, source, project,
+thread id, question, item age, and the reason (rejected only). Log rows stay
+when an item is purged or an example is deleted. Old rejects are copied in
+once, on upgrade.
+
+```
+bb inbox log [--action resolved|rejected] [--limit <n>] [--json]
+```
+
 ## Pings
 
 One push notification per new item, any source: title `Inbox · Decide` (or
@@ -241,8 +255,9 @@ bb inbox list [--json] [--thread <id>] [--project <id>] [--all] [--limit <n>]
 bb inbox ask --kind <decide|approve|do> --question <q> [--context <md>]
              [--key <key>] [--option <o>]... [--recommendation <r>] [--ref <ref>] [--thread <id>] [--json]
 bb inbox close <id> [--reason <text>] [--json]
-bb inbox dismiss <id> [--json]
+bb inbox dismiss <id> [--json]      # same as Already resolved
 bb inbox reject <id> --reason <text> [--json]
+bb inbox log [--action resolved|rejected] [--limit <n>] [--json]
 bb inbox examples list [--json]
 bb inbox examples delete <rej-id> [--json]
 bb inbox status [--json]

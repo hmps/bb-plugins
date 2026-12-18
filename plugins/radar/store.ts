@@ -82,7 +82,54 @@ const SCHEMA = [
      created_at INTEGER NOT NULL
    )`,
   `CREATE INDEX IF NOT EXISTS rejected_examples_created ON rejected_examples (created_at)`,
+  // One row per "Already resolved" and "Don't show again". No foreign key:
+  // the rows outlive the item and its example.
+  `CREATE TABLE IF NOT EXISTS action_log (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     at INTEGER NOT NULL,
+     action TEXT NOT NULL,
+     item_id TEXT NOT NULL,
+     kind TEXT NOT NULL,
+     source TEXT NOT NULL,
+     project_id TEXT,
+     project_name TEXT,
+     thread_id TEXT NOT NULL,
+     question TEXT NOT NULL,
+     age_ms INTEGER NOT NULL,
+     reason TEXT,
+     example_id TEXT
+   )`,
+  `CREATE INDEX IF NOT EXISTS action_log_at ON action_log (at)`,
+  `CREATE INDEX IF NOT EXISTS action_log_example ON action_log (example_id)`,
+  // Rejects from before the log: copy each example once, with what the item
+  // still tells (project, thread, age).
+  `INSERT INTO action_log
+     (at, action, item_id, kind, source, project_id, project_name, thread_id, question, age_ms, reason, example_id)
+   SELECT e.created_at, 'rejected', e.item_id, e.kind, e.source, i.project_id, i.project_name,
+          COALESCE(i.thread_id, ''), e.question, MAX(0, e.created_at - COALESCE(i.created_at, e.created_at)),
+          e.reason, e.id
+     FROM rejected_examples e LEFT JOIN items i ON i.id = e.item_id
+    WHERE e.id NOT IN (SELECT example_id FROM action_log WHERE example_id IS NOT NULL)
+    ORDER BY e.created_at`,
 ];
+
+export type LogAction = "resolved" | "rejected";
+
+/** One row of the action log. */
+export interface ActionLogEntry {
+  id: number;
+  at: number;
+  action: LogAction;
+  itemId: string;
+  kind: string;
+  source: string;
+  projectId: string | null;
+  projectName: string | null;
+  threadId: string;
+  question: string;
+  ageMs: number;
+  reason: string | null;
+}
 
 /**
  * Masks tokens that look like credentials: known key prefixes, bearer
@@ -699,7 +746,55 @@ export function createStore(
     return db.prepare(`DELETE FROM rejected_examples WHERE id = ?`).run(id).changes > 0;
   }
 
+  /** Logs that the user resolved or rejected an item. Text is scrubbed. */
+  function logAction(item: Item, action: LogAction, reason: string | null, exampleId: string | null = null): void {
+    const at = now();
+    db.prepare(
+      `INSERT INTO action_log
+         (at, action, item_id, kind, source, project_id, project_name, thread_id, question, age_ms, reason, example_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      at,
+      action,
+      item.id,
+      item.kind,
+      item.source,
+      item.projectId,
+      item.projectName,
+      item.threadId,
+      clip(redactSecrets(item.question), LIMITS.question),
+      Math.max(0, at - item.createdAt),
+      reason === null ? null : clip(redactSecrets(reason.trim()), LIMITS.rejectReason),
+      exampleId,
+    );
+  }
+
+  /** The newest log rows first, optionally one action only. */
+  function listActions(options: { action?: LogAction; limit?: number } = {}): ActionLogEntry[] {
+    const rows = db
+      .prepare(
+        `SELECT * FROM action_log WHERE (? IS NULL OR action = ?) ORDER BY at DESC, id DESC LIMIT ?`,
+      )
+      .all(options.action ?? null, options.action ?? null, options.limit ?? 50) as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      id: row.id as number,
+      at: row.at as number,
+      action: row.action as LogAction,
+      itemId: row.item_id as string,
+      kind: row.kind as string,
+      source: row.source as string,
+      projectId: row.project_id as string | null,
+      projectName: row.project_name as string | null,
+      threadId: row.thread_id as string,
+      question: row.question as string,
+      ageMs: row.age_ms as number,
+      reason: row.reason as string | null,
+    }));
+  }
+
   return {
+    logAction,
+    listActions,
     addExample,
     listExamples,
     promptExamples,
