@@ -519,6 +519,19 @@ describe("card actions", () => {
     expect(screen.getByTestId("home-flash").textContent).toBe("Hidden; detection learns from the reason");
   });
 
+  it("resolves an item from the More menu with E, and Don't show again has no key", async () => {
+    const slot = renderHome();
+    await screen.findAllByTestId("home-card");
+    const db = card("Pick a database");
+    fireEvent.click(within(db).getByRole("button", { name: "More" }));
+    const resolved = screen.getByRole("menuitem", { name: /Already resolved/ });
+    expect(resolved.textContent).toContain("E");
+    expect(screen.getByRole("menuitem", { name: "Don't show again" }).querySelector("kbd")).toBeNull();
+    fireEvent.click(resolved);
+    await waitFor(() => expect(callsTo(slot, "home_dismiss")).toEqual([{ id: "inb_card" }]));
+    expect(callsTo(slot, "home_reject")).toEqual([]);
+  });
+
   it("explains that detection learns, for a detected item", async () => {
     renderHome({ rpc: rpcFor(overview({ open: [item({ source: "detected" })] })) });
     await screen.findAllByTestId("home-card");
@@ -618,7 +631,7 @@ describe("keyboard on Home", () => {
     expect(activeCard()).toBe("Pick a database");
   });
 
-  it("archives the active card with e and moves to the next", async () => {
+  it("marks the active card already resolved with e and moves to the next", async () => {
     const slot = renderHome();
     await screen.findAllByTestId("home-card");
     press("j");
@@ -710,7 +723,7 @@ describe("focus view", () => {
     expect(timeline.textContent).toContain("Waiting on you");
     expect(within(timeline).getByRole("radio", { name: /Yes, ship/ }).getAttribute("aria-checked")).toBe("true");
     expect(within(view).getByTestId("home-focus-primary").textContent).toBe("Yes, ship");
-    expect(within(view).getByRole("button", { name: /Archive/ })).toBeTruthy();
+    expect(within(view).getByRole("button", { name: /Already resolved/ })).toBeTruthy();
     expect(within(view).getByRole("button", { name: /^Done$/ })).toBeTruthy();
     expect(within(view).getByTestId("home-focus-steer").getAttribute("placeholder")).toBe("Steer “Fix login”…");
   });
@@ -738,7 +751,7 @@ describe("focus view", () => {
   it("archives from the top bar and moves on to the next item", async () => {
     const slot = renderHome();
     fireEvent.click((await screen.findAllByTestId("home-card-title"))[0]!);
-    fireEvent.click(screen.getByRole("button", { name: /Archive/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Already resolved/ }));
     await waitFor(() => expect(callsTo(slot, "home_dismiss")).toEqual([{ id: "inb_decide" }]));
     await waitFor(() => expect(screen.getByTestId("home-focus-title").textContent).toBe("Pick a database"));
   });
@@ -786,7 +799,7 @@ describe("focus view", () => {
     expect(screen.getByTestId("home-timeline").textContent).toContain("You answered: Call it radar");
     expect(screen.queryByText("Waiting on you")).toBeNull();
     expect(screen.queryByTestId("home-focus-steer")).toBeNull();
-    expect(screen.queryByRole("button", { name: /Archive/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Already resolved/ })).toBeNull();
   });
 });
 
