@@ -1073,6 +1073,15 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
       return closeItem(item.id, "done", cleanNote ?? null);
     }
 
+    /** The item is closed already: a failed log write must not undo that. */
+    function logSafely(item: Item, action: "resolved" | "rejected", reason: string | null, exampleId?: string): void {
+      try {
+        store.logAction(item, action, reason, exampleId);
+      } catch (error) {
+        bb.log.warn(`log ${action} ${item.id}: ${errorMessage(error)}`);
+      }
+    }
+
     async function dismissItemUnlocked(id: string, reason: "dismissed" | "closed" = "dismissed"): Promise<Item> {
       const item = liveItem(id);
       if (item.source === "card" && item.card) {
@@ -1092,7 +1101,7 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
       // agent's waiting request_decisions call with the decisions plugin's
       // own "dismissed" result. Done on Home is the same, with its own reason.
       const closed = closeItem(item.id, reason);
-      if (reason === "dismissed") store.logAction(item, "resolved", null);
+      if (reason === "dismissed") logSafely(item, "resolved", null);
       return closed;
     }
 
@@ -1116,7 +1125,7 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
       }
       const example = store.addExample(item, cleanReason);
       const closed = closeItem(item.id, "rejected", example.reason);
-      store.logAction(item, "rejected", example.reason, example.id);
+      logSafely(item, "rejected", example.reason, example.id);
       // The item is closed and the example stored; a failed message must not
       // undo that, but the user must see it.
       const failed: string[] = [];

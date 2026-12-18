@@ -100,6 +100,7 @@ const SCHEMA = [
      example_id TEXT
    )`,
   `CREATE INDEX IF NOT EXISTS action_log_at ON action_log (at)`,
+  `CREATE INDEX IF NOT EXISTS action_log_example ON action_log (example_id)`,
   // Rejects from before the log: copy each example once, with what the item
   // still tells (project, thread, age).
   `INSERT INTO action_log
