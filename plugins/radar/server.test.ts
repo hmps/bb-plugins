@@ -1224,13 +1224,44 @@ describe("Home RPC (home_*)", () => {
     expect(t.sentText(0)).toContain("Option B");
   });
 
-  it("steers the thread and keeps the item open", async () => {
+  it("steers the thread and closes the item as answered", async () => {
     const t = await setup();
     const item = await ask(t, "Pick a host?", "decide");
     expect(await t.harness.behavior.callRpc("home_steer", { id: item.id, text: "  Use the cheaper one.  " })).toEqual({ ok: true });
     expect(t.sentText()).toBe(`[Inbox] Steer on ${item.id}: Pick a host?\n\nUse the cheaper one.`);
-    expect((await overview(t)).open.map((open) => open.id)).toEqual([item.id]);
+    expect((await overview(t)).open.map((open) => open.id)).toEqual([]);
+    const all = (await t.harness.behavior.callRpc("items_list", { includeClosed: true })) as { items: Item[] };
+    expect(all.items.find((i) => i.id === item.id)).toMatchObject({
+      status: "closed",
+      closeReason: "answered",
+      answer: "Use the cheaper one.",
+    });
+  });
+
+  it("refuses an empty steer and keeps the item open when delivery fails", async () => {
+    const t = await setup();
+    const item = await ask(t, "Pick a host?", "decide");
     expect(await refusal(t.harness.behavior.callRpc("home_steer", { id: item.id, text: "   " }))).not.toBeNull();
+    expect((await overview(t)).open.map((open) => open.id)).toEqual([item.id]);
+    t.harness.sdk.stub("threads.send", async () => {
+      throw new Error("thread is archived");
+    });
+    await expect(t.harness.behavior.callRpc("home_steer", { id: item.id, text: "Go" })).rejects.toThrow();
+    expect((await overview(t)).open.map((open) => open.id)).toEqual([item.id]);
+  });
+
+  it("cancels the pending card when a steer closes its item", async () => {
+    const t = await setup();
+    await t.harness.behavior.emitThreadEvent("interaction.pending", {
+      thread: t.thread("thr_a"),
+      interaction: card() as never,
+    });
+    const [item] = await t.list();
+    const cancel = vi.fn(async () => ({}));
+    t.harness.sdk.stub("threads.interactions.cancel", cancel);
+    await t.harness.behavior.callRpc("home_steer", { id: item!.id, text: "Do B" });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(await t.list()).toHaveLength(0);
   });
 
   it("closes without a message, and hands an item to the parent thread", async () => {

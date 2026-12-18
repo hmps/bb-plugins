@@ -293,7 +293,7 @@ export function examplesGuidance(examples: readonly RejectedExample[]): string {
   return `The user rejected these inbox items. Do not send items like them:\n${lines.join("\n")}`;
 }
 
-/** To the source thread, from the Steer box on Home. The item stays open. */
+/** To the source thread, from the Steer box on Home. The item closes as answered. */
 export function steerMessage(item: Item, text: string): string {
   const ref = item.ref ? ` (ref: ${item.ref})` : "";
   return `[Inbox] Steer on ${item.id}${ref}: ${item.question}\n\n${text}`;
@@ -1182,7 +1182,23 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
     const steerItem = (id: string, text: string) =>
       exclusive(id, async () => {
         const item = liveItem(id);
-        await sendToThread(item.threadId, steerMessage(item, text.trim()));
+        const clean = text.trim();
+        await sendToThread(item.threadId, steerMessage(item, clean));
+        // The steer is the user's answer: close the item like an answer.
+        // A pending card is cancelled first, as Done does, so none goes stale.
+        if (item.source === "card" && item.card) {
+          try {
+            await bb.sdk.threads.interactions.cancel({
+              threadId: item.threadId,
+              interactionId: item.card.interactionId,
+            });
+          } catch (error) {
+            const settled = await refreshCard(item);
+            if (settled) return settled;
+            throw error;
+          }
+        }
+        return closeItem(item.id, "answered", clean);
       });
 
     /** The newest agent messages of a thread, oldest first, for the focus view. */
