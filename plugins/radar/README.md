@@ -40,8 +40,8 @@ global inbox: there is no separate Inbox page.
   the options (the recommended one is selected), or the passage of the agent
   message that the ask came from. The footer has **Snooze**, **More**,
   **Done**, **Steer**, and one primary button that sends the selected option
-  or the recommendation. **Steer** sends text to the source thread and keeps
-  the item open. **More** has: snooze until tomorrow, open the chat beside,
+  or the recommendation. **Steer** sends text to the source thread and answers the item;
+  it leaves "Needs you". **More** has: snooze until tomorrow, open the chat beside,
   open the thread, hand to the parent thread, and **Don't show again**.
   **Don't show again** rejects the item with a reason that trains detection.
 - **Focus view:** a click on a card title (or `Enter`) opens two panes. The
