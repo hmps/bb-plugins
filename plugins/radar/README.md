@@ -50,7 +50,16 @@ global inbox: there is no separate Inbox page.
   left pane lists **Needs you**, **In progress** (items you acted on whose
   thread still runs), and **Closed**, with ages. The right pane shows the
   recent agent messages, the ask, **Waiting on you** with the actions, and a
-  Steer box. The top bar has **Already resolved** and **Done**.
+  Steer box. The top bar has **Already resolved** and **Done**. An item that
+  detection closed ("Answered in thread" or "Resolved") shows **Reopen**,
+  which puts it back in "Needs you".
+- **Resolve the others:** after **Already resolved**, **Done**, or **Don't
+  show again**, when the same thread has other open items, a bar shows
+  "Resolve the other N items from <thread>?". It shows from the first
+  resolve. Its button (or `Shift+E`) marks them all already resolved: no
+  thread message, one action-log row per item. A card is cancelled.
+  `Escape`, its ✕, or 15 seconds with no action hides it. Snoozed items are
+  not included.
 - **Side panel:** a "Chat" tab that shows the live chat of a card's thread
   beside the page.
 
@@ -167,14 +176,16 @@ bb inbox examples delete rej_…
 
 ### Action log
 
-Each **Already resolved** and **Don't show again** writes a row to a log:
-time, action (`resolved` or `rejected`), item id, kind, source, project,
-thread id, question, item age, and the reason (rejected only). Log rows stay
+Each **Already resolved** and **Don't show again** writes a row to a log.
+So does each close by an answer in the thread (`auto-resolved`, with the
+user's message as the reason) and each **Reopen** (`reopened`). A row has the
+time, action (`resolved`, `rejected`, `auto-resolved`, or `reopened`), item id, kind, source, project,
+thread id, question, item age, and the reason. Log rows stay
 when an item is purged or an example is deleted. Old rejects are copied in
 once, on upgrade.
 
 ```
-bb inbox log [--action resolved|rejected] [--limit <n>] [--json]
+bb inbox log [--action resolved|rejected|auto-resolved|reopened] [--limit <n>] [--json]
 ```
 
 ## Pings
@@ -219,10 +230,25 @@ child thread is skipped: its final reply goes to an agent, not to the user.
 Inbox also checks user messages as they arrive. It listens for
 `experimental_thread.events` and reads user-initiated `client/turn/requested`
 events from the SDK. It skips Inbox replies and messages from other agents.
-For each open tool or detected item, the Decisions API scores whether the
-message answers the item's question. The request includes the options and
-recommendation. A score at or above `answerThreshold` closes the item as
-`answered-in-thread`, with a row in `bb inbox detections`.
+For each open item of the thread (card, tool, or detected), the Decisions API
+scores whether the message answers the item or makes it no longer needed. The
+request includes the item's kind, question, options, recommendation, and
+excerpt, and the end of the agent's message just before the user's message
+(`previousReply`), so a short "yes" or "kör" can match the question it
+replies to. A moot answer ("already fixed", "skip that", a dropped plan)
+counts too. A score at or above `answerThreshold` closes the item as
+`answered-in-thread` ("Answered in thread" in Closed), with the message as
+its answer and an `auto-resolved` row in the action log. A card is cancelled
+first, as **Done** does. Each check writes a row to `bb inbox detections`:
+`answered-in-thread`, `answer-miss` (with the scores per item), or
+`answer-error`. A failed check (a timeout, for example) runs once more after
+60 seconds. A card with several decisions closes only when the message
+settles all of them. Use **Reopen** in the focus view, or `bb inbox reopen
+<id>`, to undo a wrong close. A message from before the reopen cannot close
+the item again. A reopened card item becomes a plain item: its card stays
+cancelled, and answers go to the thread as text. It keeps a detached copy of
+the card, so the answer check still sees every decision, and the context
+lists every choice.
 
 Each turn-end run writes one row to `detection_log` (outcome, scores, whether pass 2
 ran, created, repeated and resolved ids, duration, error). The plugin keeps
@@ -237,7 +263,7 @@ detector error logs a warning and changes nothing.
 | `detectionModel`   | `gpt-6-luna` | Model for ask detection and answer checks.               |
 | `askThreshold`     | `0.6`        | Pass 2 runs at or above this ask score.                  |
 | `resolveThreshold` | `0.8`        | An item resolves at or above this score.                 |
-| `answerThreshold`  | `0.8`        | An item closes as answered in thread at or above this score. |
+| `answerThreshold`  | `0.7`        | An item closes as answered in thread at or above this score. |
 | `pings`            | `true`       | One push per new item, and the daily nudge.              |
 | `nudgeHour`        | `9`          | Hour of the daily nudge (0-23, server local time).       |
 | `feedbackThreadId` | (empty)      | Thread that gets each rejected item and its reason.      |
@@ -257,7 +283,8 @@ bb inbox ask --kind <decide|approve|do> --question <q> [--context <md>]
 bb inbox close <id> [--reason <text>] [--json]
 bb inbox dismiss <id> [--json]      # same as Already resolved
 bb inbox reject <id> --reason <text> [--json]
-bb inbox log [--action resolved|rejected] [--limit <n>] [--json]
+bb inbox reopen <id> [--json]       # undo a close by detection
+bb inbox log [--action resolved|rejected|auto-resolved|reopened] [--limit <n>] [--json]
 bb inbox examples list [--json]
 bb inbox examples delete <rej-id> [--json]
 bb inbox status [--json]

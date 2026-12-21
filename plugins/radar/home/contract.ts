@@ -151,6 +151,18 @@ export const homeRpcMethods = {
   },
   /** Close an item that the user handled elsewhere. No message is sent. */
   home_close: { input: idInput, output: actionOutput },
+  /** Open an item that detection closed again (see items_reopen). */
+  home_reopen: { input: idInput, output: actionOutput },
+  /**
+   * Mark several items already resolved at once, as home_dismiss does for
+   * each: no message; a card is cancelled; one action-log row per item.
+   * Items closed meanwhile are skipped. `failed` lists the ids that could not
+   * be resolved.
+   */
+  home_dismiss_many: {
+    input: z.object({ ids: z.array(z.string().min(1).max(64)).min(1).max(100) }),
+    output: z.object({ resolved: z.number().int().nonnegative(), failed: z.array(z.string()) }),
+  },
   /** Hand the item to the parent thread of its thread. */
   home_hand_to_parent: { input: idInput, output: actionOutput },
   /**

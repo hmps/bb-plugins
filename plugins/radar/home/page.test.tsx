@@ -166,6 +166,21 @@ function rpcFor(initial: Overview = overview()) {
       return { ok: true };
     },
     home_dismiss: close,
+    home_dismiss_many: (input: unknown) => {
+      const ids = (input as { ids: string[] }).ids;
+      for (const id of ids) close({ id });
+      return { resolved: ids.length, failed: [] };
+    },
+    home_reopen: (input: unknown) => {
+      const id = (input as { id: string }).id;
+      const reopened = view.closed.find((it) => it.id === id);
+      view = {
+        ...view,
+        open: reopened ? [{ ...reopened, status: "open", closedAt: null, closeReason: null }, ...view.open] : view.open,
+        closed: view.closed.filter((it) => it.id !== id),
+      };
+      return { ok: true };
+    },
     home_reject: close,
     home_close: close,
     home_hand_to_parent: close,
@@ -693,6 +708,83 @@ describe("keyboard on Home", () => {
   });
 });
 
+describe("resolve the other items of a thread", () => {
+  const offer = () => screen.queryByTestId("home-bulk-offer");
+
+  it("offers the thread's other open items after a resolve and resolves them with no message", async () => {
+    const slot = renderHome();
+    await screen.findAllByTestId("home-card");
+    press("j");
+    press("e");
+    await waitFor(() => expect(offer()?.textContent).toContain("Resolve the other 2 items from Fix login?"));
+    fireEvent.click(screen.getByTestId("home-bulk-offer-accept"));
+    await waitFor(() => expect(callsTo(slot, "home_dismiss_many")).toEqual([{ ids: ["inb_approve", "inb_do"] }]));
+    await waitFor(() => expect(screen.getAllByTestId("home-card").map((it) => it.getAttribute("aria-label"))).toEqual([
+      "Pick a database",
+    ]));
+    expect(offer()).toBeNull();
+    expect((await screen.findByTestId("home-flash")).textContent).toContain("Resolved 2 items");
+    for (const method of ["home_answer", "home_steer", "home_done", "home_close", "home_hand_to_parent"]) {
+      expect(callsTo(slot, method)).toEqual([]);
+    }
+  });
+
+  it("accepts with Shift+E and closes with Escape", async () => {
+    const slot = renderHome();
+    await screen.findAllByTestId("home-card");
+    fireEvent.click(within(card("Rotate the API key")).getAllByRole("button", { name: "Mark done" })[0]!);
+    await waitFor(() => expect(offer()?.textContent).toContain("the other 2 items"));
+    press("Escape");
+    expect(offer()).toBeNull();
+    expect(callsTo(slot, "home_dismiss_many")).toEqual([]);
+
+    press("j");
+    press("e");
+    await waitFor(() => expect(offer()?.textContent).toContain("Resolve the other item from Fix login?"));
+    press("E", document.body, { shiftKey: true });
+    await waitFor(() => expect(callsTo(slot, "home_dismiss_many")).toEqual([{ ids: ["inb_approve"] }]));
+  });
+
+  it("sends more than 100 items in batches of 100", async () => {
+    const many = Array.from({ length: 102 }, (_, index) =>
+      item({ id: `inb_m${index}`, question: `Question ${index}?`, readAt: NOW - MINUTE }));
+    const slot = renderHome({ rpc: rpcFor(overview({ open: many })) });
+    await screen.findAllByTestId("home-card");
+    press("j");
+    press("e");
+    await waitFor(() => expect(offer()?.textContent).toContain("the other 101 items"));
+    press("E", document.body, { shiftKey: true });
+    await waitFor(() => expect(callsTo(slot, "home_dismiss_many")).toHaveLength(2));
+    const [first, second] = callsTo(slot, "home_dismiss_many") as { ids: string[] }[];
+    expect(first!.ids).toHaveLength(100);
+    expect(second!.ids).toHaveLength(1);
+    expect((await screen.findByTestId("home-flash")).textContent).toContain("Resolved 101 items");
+  });
+
+  it("makes no offer when the thread has no other open item", async () => {
+    const slot = renderHome();
+    await screen.findAllByTestId("home-card");
+    press("j");
+    press("j");
+    press("e");
+    await waitFor(() => expect(callsTo(slot, "home_dismiss")).toEqual([{ id: "inb_card" }]));
+    await waitFor(() => expect(screen.queryByRole("article", { name: "Pick a database" })).toBeNull());
+    expect(offer()).toBeNull();
+    press("E", document.body, { shiftKey: true });
+    expect(callsTo(slot, "home_dismiss_many")).toEqual([]);
+  });
+
+  it("offers from the focus view and moves on past the resolved items", async () => {
+    const slot = renderHome();
+    fireEvent.click((await screen.findAllByTestId("home-card-title"))[0]!);
+    fireEvent.click(screen.getByRole("button", { name: /Already resolved/ }));
+    await waitFor(() => expect(offer()).toBeTruthy());
+    fireEvent.click(screen.getByTestId("home-bulk-offer-accept"));
+    await waitFor(() => expect(callsTo(slot, "home_dismiss_many")).toEqual([{ ids: ["inb_approve", "inb_do"] }]));
+    await waitFor(() => expect(screen.getByTestId("home-focus-title").textContent).toBe("Pick a database"));
+  });
+});
+
 describe("focus view", () => {
   const RUNNING_A = {
     ...SIDEBAR,
@@ -800,6 +892,29 @@ describe("focus view", () => {
     expect(screen.queryByText("Waiting on you")).toBeNull();
     expect(screen.queryByTestId("home-focus-steer")).toBeNull();
     expect(screen.queryByRole("button", { name: /Already resolved/ })).toBeNull();
+  });
+});
+
+describe("reopen", () => {
+  it("reopens an item that was answered in the thread", async () => {
+    const auto = { ...CLOSED, closeReason: "answered-in-thread", answer: "Ja" };
+    const slot = renderHome({ rpc: rpcFor(overview({ closed: [auto] })) });
+    await screen.findAllByTestId("home-card");
+    fireEvent.click(screen.getAllByTestId("home-card-title")[0]!);
+    fireEvent.click(screen.getByRole("tab", { name: /Closed/ }));
+    expect(screen.getByTestId("home-focus-title").textContent).toBe("Rename the repo");
+    fireEvent.click(screen.getByTestId("home-focus-reopen"));
+    await waitFor(() => expect(callsTo(slot, "home_reopen")).toEqual([{ id: "inb_closed" }]));
+    await waitFor(() => expect(screen.queryByTestId("home-focus-reopen")).toBeNull());
+  });
+
+  it("shows no Reopen button for an item the user answered", async () => {
+    renderHome();
+    await screen.findAllByTestId("home-card");
+    fireEvent.click(screen.getAllByTestId("home-card-title")[0]!);
+    fireEvent.click(screen.getByRole("tab", { name: /Closed/ }));
+    expect(screen.getByTestId("home-focus-title").textContent).toBe("Rename the repo");
+    expect(screen.queryByTestId("home-focus-reopen")).toBeNull();
   });
 });
 

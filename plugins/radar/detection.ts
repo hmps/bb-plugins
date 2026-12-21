@@ -4,6 +4,7 @@ import {
   INBOX_ELIGIBILITY_RULES,
   LIMITS,
   itemKindSchema,
+  type AnswerCheckInput,
   type AnswerCheckItem,
   type DetectedAsk,
   type DetectionInput,
@@ -439,12 +440,33 @@ function requestFailureCause(error: unknown, redact: (text: string) => string): 
   return clipDetail(redact([outer, inner].filter(Boolean).join(" <- ")));
 }
 
+/**
+ * The answer check's question for one open item. The user message often is
+ * a short reply ("yes", "ja", "kör") to the agent's previous message, so the
+ * check reads both.
+ */
+export function answerInstructions(id: string): string {
+  return `Does the user's message answer open item ${JSON.stringify(id)}, or make it no longer needed? ` +
+    "previousReply is the agent's message just before the user's message (null when unknown); " +
+    "the user's message most often replies to it. An item's excerpt is the passage the ask came from. When an item lists several decisions, count it only when the message settles every one of them. " +
+    "Count these: an explicit choice, approval, refusal, or confirmation that the task is done; " +
+    "a short reply such as \"yes\", \"ok\", \"go\", \"no\", \"ja\", or \"kör\" when previousReply asks this item's " +
+    "question again, in other words, with more detail, or as part of a larger plan that includes it; " +
+    "a message that gives the choice or information the item asks for in other words, even with an added question " +
+    "or request, and even when previousReply is about something else; " +
+    "a message that shows the ask no longer applies: the user says it is already done or fixed, says to skip it, " +
+    "dropped or changed the plan the item serves, decides a newer proposal that replaces the item's proposal, " +
+    "or clearly moved on to a different plan so the requested input is no longer needed. " +
+    "Do not count these: an unrelated message; a short reply when previousReply asks about a different subject; " +
+    "a follow-up question or a request for more information about the same task that gives no choice or information.";
+}
+
 export function createDetector({
   apiKey,
   model = DEFAULT_DETECTION_MODEL,
   askThreshold = 0.6,
   resolveThreshold = 0.8,
-  answerThreshold = 0.8,
+  answerThreshold = 0.7,
   fetch: send = globalThis.fetch,
   baseUrl = "https://api.openai.com/v1",
   timeoutMs = 20_000,
@@ -496,22 +518,17 @@ export function createDetector({
   }
 
   return {
-    async checkAnswer(message, items, signal) {
+    async checkAnswer({ message, previousReply }, items, signal) {
       const scores: Record<string, number> = {};
       for (let offset = 0; offset < items.length; offset += MAX_DECISIONS) {
         const batch: AnswerCheckItem[] = items.slice(offset, offset + MAX_DECISIONS);
         const body = await post("decisions", {
           model,
-          input: JSON.stringify({ message, openItems: batch }),
+          input: JSON.stringify({ previousReply, message, openItems: batch }),
           questions: batch.map(({ id }) => ({
             type: "predicate",
             name: `answered_${id}`,
-            instructions: `Does the user's message answer open item ${JSON.stringify(id)}? ` +
-              "An explicit choice, approval, refusal, or confirmation that the task is done counts. " +
-              "A message that shows the ask no longer applies also counts: the user dropped or changed the plan the item serves, " +
-              "or clearly moved on to a different plan so the requested input is no longer needed. " +
-              "Count a short reply only if it clearly applies to this item. " +
-              "An unrelated message, or a follow-up question or request for more information about the same task, does not count.",
+            instructions: answerInstructions(id),
           })),
         }, signal);
         try {

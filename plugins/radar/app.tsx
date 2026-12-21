@@ -466,7 +466,8 @@ function SingleOptions({
   rpc: InboxRpc;
   label: string;
 }) {
-  const decision = item.card?.decisions.length === 1 ? item.card.decisions[0]! : null;
+  // A reopened card item ("tool") keeps a detached card: answer it by its options.
+  const decision = item.source === "card" && item.card?.decisions.length === 1 ? item.card.decisions[0]! : null;
   if (decision) {
     if (decision.options.length === 0) return null;
     return (

@@ -82,7 +82,7 @@ const SCHEMA = [
      created_at INTEGER NOT NULL
    )`,
   `CREATE INDEX IF NOT EXISTS rejected_examples_created ON rejected_examples (created_at)`,
-  // One row per "Already resolved" and "Don't show again". No foreign key:
+  // One row per user action on an item (LogAction). No foreign key:
   // the rows outlive the item and its example.
   `CREATE TABLE IF NOT EXISTS action_log (
      id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -113,7 +113,13 @@ const SCHEMA = [
     ORDER BY e.created_at`,
 ];
 
-export type LogAction = "resolved" | "rejected";
+/**
+ * "resolved" and "rejected": the user's Already resolved and Don't show again.
+ * "auto-resolved": a user message in the thread answered the item.
+ * "reopened": the user opened an auto-closed item again.
+ */
+export const LOG_ACTIONS = ["resolved", "rejected", "auto-resolved", "reopened"] as const;
+export type LogAction = (typeof LOG_ACTIONS)[number];
 
 /** One row of the action log. */
 export interface ActionLogEntry {
@@ -191,6 +197,38 @@ export function normalizeQuestion(question: string): string {
 
 export function clip(value: string, max: number): string {
   return value.length <= max ? value : `${value.slice(0, max - 1)}…`;
+}
+
+/**
+ * The display fields of a card item that becomes a plain item: one decision's
+ * option labels and suggested option, and every decision in the context. The
+ * choices come first; a long context is clipped after them.
+ */
+export function cardAsPlainItem(item: Pick<Item, "card" | "context" | "options" | "recommendation">): {
+  options: string[] | null;
+  recommendation: string | null;
+  context: string | null;
+} {
+  const decisions = item.card?.decisions ?? [];
+  if (!decisions.length) return { options: item.options, recommendation: item.recommendation, context: item.context };
+  const single = decisions.length === 1 ? decisions[0]! : null;
+  const options = single ? cleanOptions(single.options.map((option) => option.label)) : null;
+  const suggested = single && single.suggested !== null ? single.options[single.suggested]?.label : undefined;
+  const title = (question: string, index: number) =>
+    decisions.length > 1 ? `**${index + 1}. ${question}**` : `**${question}**`;
+  // Every choice first, then the longer decision contexts.
+  const choices = decisions.map((decision, index) => [
+    title(decision.question, index),
+    ...decision.options.map((option, at) =>
+      `- ${option.label}${option.does ? ` — ${option.does}` : ""}${at === decision.suggested ? " (suggested)" : ""}`),
+  ].join("\n"));
+  const contexts = decisions
+    .map((decision, index) => (decision.context.trim() ? `${title(decision.question, index)}\n${decision.context.trim()}` : ""));
+  return {
+    options,
+    recommendation: suggested ? clip(suggested, LIMITS.recommendation) : item.recommendation,
+    context: clip([...choices, item.context?.trim(), ...contexts].filter(Boolean).join("\n\n"), LIMITS.context),
+  };
 }
 
 function clipOrNull(value: string | null | undefined, max: number): string | null {
@@ -300,7 +338,8 @@ export interface DetectionLogRow {
   id: number;
   threadId: string;
   at: number;
-  outcome: DetectionOutcome | "answered-in-thread" | "active-thread";
+  /** "answer-miss" and "answer-error": an answer check that closed nothing. */
+  outcome: DetectionOutcome | "answered-in-thread" | "answer-miss" | "answer-error" | "active-thread";
   scores: unknown;
   passTwoRan: boolean;
   createdIds: string[];
@@ -515,6 +554,42 @@ export function createStore(
               answer = ?, snoozed_until = NULL
         WHERE id = ? AND status != 'closed'`,
     ).run(at, at, reason, answer === null ? null : clip(answer, LIMITS.answer), id);
+    return require(id);
+  }
+
+  /**
+   * Opens a closed item again, unread, with no answer. A card item becomes a
+   * plain item: its card was cancelled, so an answer goes to the thread as a
+   * message.
+   */
+  /**
+   * Opens a closed item again. A card item becomes a plain ("tool") item: its
+   * card was cancelled, so answers go to the thread as text. The card data
+   * stays as a detached copy (no interaction id), so the answer check still
+   * sees every decision. One decision's choices become the options, and the
+   * decisions are written into the context for display.
+   */
+  function reopen(id: string): Item {
+    const at = now();
+    const before = require(id);
+    const plain = before.source === "card" && before.card ? cardAsPlainItem(before) : null;
+    db.prepare(
+      `UPDATE items
+          SET status = 'open', closed_at = NULL, close_reason = NULL, answer = NULL, read_at = NULL,
+              updated_at = MAX(updated_at + 1, ?),
+              source = CASE WHEN source = 'card' THEN 'tool' ELSE source END,
+              interaction_id = NULL,
+              options = CASE WHEN ? THEN ? ELSE options END,
+              recommendation = CASE WHEN ? THEN ? ELSE recommendation END,
+              context = CASE WHEN ? THEN ? ELSE context END
+        WHERE id = ? AND status = 'closed'`,
+    ).run(
+      at,
+      plain ? 1 : 0, plain?.options ? JSON.stringify(plain.options) : null,
+      plain ? 1 : 0, plain?.recommendation ?? null,
+      plain ? 1 : 0, plain?.context ?? null,
+      id,
+    );
     return require(id);
   }
 
@@ -811,6 +886,7 @@ export function createStore(
     unsnooze,
     setMessageSeq,
     close,
+    reopen,
     closeThread,
     list,
     listThreadPage,
