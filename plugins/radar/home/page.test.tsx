@@ -399,6 +399,28 @@ describe("page layout", () => {
 });
 
 describe("card content", () => {
+  it("expands measured card context without opening or resolving the card", async () => {
+    const scroll = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(200);
+    const client = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(60);
+    try {
+      const context = "The full decision context needs more than three lines. ".repeat(20);
+      const slot = renderHome({ rpc: rpcFor(overview({ open: [item({ context })] })) });
+      const card = (await screen.findAllByTestId("home-card"))[0]!;
+      const button = within(card).getByRole("button", { name: "Read more" });
+      fireEvent.keyDown(button, { key: "e" });
+      fireEvent.keyDown(button, { key: "Enter" });
+      fireEvent.click(button);
+      expect(within(card).getByTestId("home-summary").textContent).toBe(context.trim());
+      expect(within(card).getByRole("button", { name: "Show less" })).toBeTruthy();
+      expect(screen.queryByTestId("home-focus")).toBeNull();
+      expect(callsTo(slot, "home_dismiss")).toEqual([]);
+      expect(callsTo(slot, "home_answer")).toEqual([]);
+    } finally {
+      scroll.mockRestore();
+      client.mockRestore();
+    }
+  });
+
   it("selects the recommended option, and the primary button sends the selected one", async () => {
     const slot = renderHome();
     await screen.findAllByTestId("home-card");

@@ -109,6 +109,7 @@ import {
 } from "./glyphs";
 import { wakeLabel } from "../lib/inbox";
 import { cn } from "../lib/utils";
+import { ExpandableText } from "./expandable-text";
 
 const PANEL_ID = "home";
 export const HOME_PANEL_PATH = "home";
@@ -611,9 +612,14 @@ function SourcePassage({ item, now, onOpen }: { item: HomeItem; now: number; onO
   if (!item.excerpt) return null;
   return (
     <figure className="space-y-2" data-testid="home-excerpt">
-      <blockquote className="line-clamp-[10] whitespace-pre-line border-l-2 border-border pl-3.5 text-[13px] leading-relaxed text-muted-foreground">
-        {item.excerpt}
-      </blockquote>
+      <div>
+        <ExpandableText
+          as="blockquote"
+          text={item.excerpt}
+          clampClassName="line-clamp-[10]"
+          className="whitespace-pre-line border-l-2 border-border pl-3.5 text-[13px] leading-relaxed text-muted-foreground"
+        />
+      </div>
       <figcaption>
         <button
           type="button"
@@ -637,9 +643,9 @@ function Summary({ item }: { item: HomeItem }) {
   return (
     <div className="flex gap-3">
       <SparkleGlyph className="mt-1 size-3.5 shrink-0 text-muted-foreground" />
-      <p className="line-clamp-3 min-w-0 text-sm leading-relaxed text-foreground/90" data-testid="home-summary">
-        {text}
-      </p>
+      <div className="min-w-0 flex-1">
+        <ExpandableText text={text} className="text-sm leading-relaxed text-foreground/90" testId="home-summary" />
+      </div>
     </div>
   );
 }
@@ -1152,7 +1158,6 @@ function TimelineRow({ icon, children, last }: { icon: ReactNode; children: Reac
 }
 
 function AgentMessage({ message }: { message: TimelineMessage }) {
-  const [open, setOpen] = useState(false);
   return (
     <TimelineRow icon={<MessageGlyph className="size-3.5" />}>
       <p className="flex items-baseline justify-between gap-3 text-sm">
@@ -1161,21 +1166,10 @@ function AgentMessage({ message }: { message: TimelineMessage }) {
         </span>
         <span className="text-xs tabular-nums text-muted-foreground">{clock(message.at)}</span>
       </p>
-      <p
-        className={cn(
-          "mt-2 whitespace-pre-line text-sm leading-relaxed text-foreground/85",
-          !open && "line-clamp-3",
-        )}
-      >
-        {message.text}
-      </p>
-      <button
-        type="button"
-        onClick={() => setOpen((value) => !value)}
-        className={cn("mt-1 rounded text-xs text-muted-foreground hover:text-foreground", FOCUS_RING)}
-      >
-        {open ? "Show less" : "Show the message"}
-      </button>
+      <ExpandableText
+        text={message.text}
+        className="mt-2 whitespace-pre-line text-sm leading-relaxed text-foreground/85"
+      />
     </TimelineRow>
   );
 }
@@ -1212,13 +1206,17 @@ function FocusRow({
             {item.status === "open" && item.readAt === null && <UnreadDot />}
             <span className="truncate text-sm text-foreground">{item.question}</span>
           </span>
-          {summary && <span className="block truncate text-xs text-muted-foreground">{summary}</span>}
           {item.status === "snoozed" && item.snoozedUntil !== null && (
             <span className="block text-xs text-muted-foreground">wakes {wakeLabel(item.snoozedUntil, now)}</span>
           )}
         </span>
         <Age since={item.closedAt ?? item.lastAskedAt} now={now} className="pt-0.5" />
       </button>
+      {summary && (
+        <div className="mr-3 mb-2 ml-13 min-w-0">
+          <ExpandableText text={summary} clampClassName="line-clamp-1" className="text-xs text-muted-foreground" />
+        </div>
+      )}
     </li>
   );
 }
