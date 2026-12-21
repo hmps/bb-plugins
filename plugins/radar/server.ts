@@ -783,6 +783,16 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
     const archivedThreads = new Set<string>();
     const answerChecksStartedAt = now();
     const answerCursors = new Map<string, number>();
+    /**
+     * When each item was reopened. A message from before that time cannot
+     * close the item again. In memory only: after a restart, checks skip
+     * messages from before the start anyway.
+     */
+    const reopenedAt = new Map<string, number>();
+    /** An open item that a user message from `messageAt` can answer. */
+    const answerable = (item: Item, messageAt: number) =>
+      store.get(item.id)?.status === "open" && item.createdAt <= messageAt &&
+      (reopenedAt.get(item.id) ?? -Infinity) < messageAt;
     const answerScans = new Map<string, Promise<void>>();
 
     function scanForAnswers(thread: ThreadLike, sequence: number): Promise<void> {
@@ -851,10 +861,10 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
 
       for (const { text, at, seq } of messages.reverse()) {
         if (lifetime.signal.aborted || archivedThreads.has(id)) break;
-        const candidates = items.filter((item) => item.createdAt <= at && store.get(item.id)?.status === "open");
+        const candidates = items.filter((item) => answerable(item, at));
         if (!candidates.length) continue;
         const previousReply = await previousAgentMessage(id, seq);
-        await checkAnswer(detector, id, { message: text, previousReply }, candidates);
+        await checkAnswer(detector, id, { message: text, previousReply }, at, candidates);
       }
     }
 
@@ -894,6 +904,7 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
       detector: Detector,
       threadId: string,
       input: AnswerCheckInput,
+      messageAt: number,
       items: Item[],
       retry = true,
     ): Promise<void> {
@@ -901,8 +912,14 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
       const base = { threadId, at, passTwoRan: false, createdIds: [], repeatedIds: [] };
       let result: AnswerCheckResult;
       try {
-        result = await detector.checkAnswer(input, items.map(({ id, kind, question, options, recommendation, excerpt }) => ({
+        result = await detector.checkAnswer(input, items.map(({ id, kind, question, options, recommendation, excerpt, card }) => ({
           id, kind, question, options, recommendation, excerpt,
+          ...(card && card.decisions.length > 1
+            ? { decisions: card.decisions.map((decision) => ({
+                question: decision.question,
+                options: decision.options.map((option) => option.label),
+              })) }
+            : {}),
         })), lifetime.signal);
       } catch (error) {
         if (lifetime.signal.aborted) return;
@@ -916,7 +933,7 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
           durationMs: now() - at,
           error: clip(message, 1000),
         });
-        if (retry) scheduleAnswerRetry(detector, threadId, input, items);
+        if (retry) scheduleAnswerRetry(detector, threadId, input, messageAt, items);
         return;
       }
       if (lifetime.signal.aborted || archivedThreads.has(threadId)) return;
@@ -924,7 +941,7 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
       const answered = new Set(result.answeredItemIds);
       for (const item of items) {
         if (!answered.has(item.id)) continue;
-        if (await resolveAnswered(item, input.message)) resolvedIds.push(item.id);
+        if (await resolveAnswered(item, input.message, messageAt)) resolvedIds.push(item.id);
       }
       store.logDetection({
         ...base,
@@ -937,13 +954,19 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
       if (resolvedIds.length) publish();
     }
 
-    function scheduleAnswerRetry(detector: Detector, threadId: string, input: AnswerCheckInput, items: Item[]): void {
+    function scheduleAnswerRetry(
+      detector: Detector,
+      threadId: string,
+      input: AnswerCheckInput,
+      messageAt: number,
+      items: Item[],
+    ): void {
       const timer = setTimeout(() => {
         lifetime.signal.removeEventListener("abort", cancel);
         if (lifetime.signal.aborted || archivedThreads.has(threadId)) return;
-        const open = items.filter((item) => store.get(item.id)?.status === "open");
+        const open = items.filter((item) => answerable(item, messageAt));
         if (!open.length) return;
-        void checkAnswer(detector, threadId, input, open, false)
+        void checkAnswer(detector, threadId, input, messageAt, open, false)
           .catch((error) => bb.log.warn(`answer check: ${threadId}: ${errorMessage(error)}`));
       }, answerRetryMs);
       const cancel = () => clearTimeout(timer);
@@ -955,8 +978,8 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
      * cancelled first, as Done on Home does, so no stale card stays in the
      * thread. Writes an "auto-resolved" row to the action log.
      */
-    async function resolveAnswered(item: Item, text: string): Promise<boolean> {
-      if (busyItems.has(item.id) || store.get(item.id)?.status !== "open") return false;
+    async function resolveAnswered(item: Item, text: string, messageAt: number): Promise<boolean> {
+      if (busyItems.has(item.id) || !answerable(item, messageAt)) return false;
       busyItems.add(item.id);
       try {
         if (item.source === "card" && item.card) {
@@ -973,7 +996,7 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
             return false;
           }
         }
-        if (store.get(item.id)?.status !== "open") return false;
+        if (!answerable(item, messageAt)) return false;
         store.close(item.id, "answered-in-thread", text);
         logSafely(item, "auto-resolved", text);
         return true;
@@ -1348,6 +1371,7 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
           refuse("conflict", `${id} was not closed by detection (${item.closeReason ?? item.status})`);
         }
         const reopened = store.reopen(id);
+        reopenedAt.set(id, now());
         logSafely(item, "reopened", null);
         publish();
         return reopened;

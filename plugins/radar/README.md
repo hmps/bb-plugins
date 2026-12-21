@@ -242,8 +242,11 @@ its answer and an `auto-resolved` row in the action log. A card is cancelled
 first, as **Done** does. Each check writes a row to `bb inbox detections`:
 `answered-in-thread`, `answer-miss` (with the scores per item), or
 `answer-error`. A failed check (a timeout, for example) runs once more after
-60 seconds. Use **Reopen** in the focus view, or `bb inbox reopen <id>`, to
-undo a wrong close.
+60 seconds. A card with several decisions closes only when the message
+settles all of them. Use **Reopen** in the focus view, or `bb inbox reopen
+<id>`, to undo a wrong close. A message from before the reopen cannot close
+the item again. A reopened card item becomes a plain item (its card stays
+cancelled); its options and decisions stay in the options and the context.
 
 Each turn-end run writes one row to `detection_log` (outcome, scores, whether pass 2
 ran, created, repeated and resolved ids, duration, error). The plugin keeps

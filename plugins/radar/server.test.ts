@@ -75,6 +75,7 @@ async function setup(options: {
   settings?: Record<string, unknown>;
   parents?: Record<string, string>;
   fetch?: typeof fetch;
+  answerRetryMs?: number;
 } = {}) {
   const clock = { now: T0 };
   const detect = vi.fn(async (_input: DetectionInput): Promise<DetectionResult> => result());
@@ -105,7 +106,7 @@ async function setup(options: {
       plugins: { callRpc: async () => ({ ok: true, channels: ["web"] }) },
     } as never,
   });
-  await createInboxPlugin({ createDetector, now: () => clock.now, legacyDataDir: null, answerRetryMs: 0 })(bb);
+  await createInboxPlugin({ createDetector, now: () => clock.now, legacyDataDir: null, answerRetryMs: options.answerRetryMs ?? 0 })(bb);
 
   const calls = (path: string) => harness.inspection.sdk.callsTo(path) as Record<string, unknown>[][];
   const pings = () => calls("plugins.callRpc").map(([args]) => args!);
@@ -146,9 +147,9 @@ describe("inbox_ask guidance", () => {
 describe("answers in the thread", () => {
   const threadId = "thr_a";
 
-  async function setupAnswers(settings: Record<string, unknown> = {}) {
+  async function setupAnswers(settings: Record<string, unknown> = {}, answerRetryMs = 0) {
     const fetch = vi.fn<typeof globalThis.fetch>();
-    const t = await setup({ settings: { openaiApiKey: "test-key", ...settings }, fetch });
+    const t = await setup({ settings: { openaiApiKey: "test-key", ...settings }, fetch, answerRetryMs });
     const add = async (question: string) => {
       await t.harness.behavior.callAgentTool(TOOL_NAME, {
         kind: "decide", question, options: ["Blue", "Green"], recommendation: "Blue",
@@ -314,8 +315,14 @@ describe("answers in the thread", () => {
     await t.emit(t.append("Pick B"));
     expect(await t.list()).toEqual([]);
 
-    const reopened = await t.harness.behavior.callRpc("items_reopen", { id: item!.id });
-    expect(reopened).toMatchObject({ status: "open", closeReason: null, answer: null, source: "tool", card: null });
+    const reopened = (await t.harness.behavior.callRpc("items_reopen", { id: item!.id })) as Item;
+    // The card was cancelled: its choices stay as plain options and context.
+    expect(reopened).toMatchObject({
+      status: "open", closeReason: null, answer: null, source: "tool", card: null,
+      options: ["Pick A", "Pick B"], recommendation: "Pick B",
+    });
+    expect(reopened.context).toContain("- Pick A — a");
+    expect(reopened.context).toContain("- Pick B — b (suggested)");
     expect(await t.list()).toMatchObject([{ id: item!.id, status: "open" }]);
     const log = await t.harness.behavior.runCli(["log", "--action", "reopened", "--json"]);
     expect(JSON.parse(log.stdout)).toMatchObject([{ itemId: item!.id, action: "reopened" }]);
@@ -325,6 +332,76 @@ describe("answers in the thread", () => {
     await expect(t.harness.behavior.callRpc("items_reopen", { id: item!.id })).rejects.toThrow(/not closed by detection/);
     const cli = await t.harness.behavior.runCli(["log", "--action", "nope"]);
     expect(cli.exitCode).not.toBe(0);
+  });
+
+  it("does not close a reopened item again with a message from before the reopen", async () => {
+    const t = await setupAnswers();
+    const item = await t.add("Which color should I use?");
+    const other = await t.add("Which font should I use?");
+    t.clock.now++;
+    t.fetch.mockResolvedValueOnce(Response.json({
+      answers: [
+        { type: "predicate", name: `answered_${item.id}`, probability: 0.9 },
+        { type: "predicate", name: `answered_${other.id}`, probability: 0.1 },
+      ],
+    }));
+    await t.emit(t.append("Blue"));
+    // The other item closes too, so the thread has no open item for a moment.
+    await t.harness.behavior.callRpc("items_close", { id: other.id });
+    await t.emit(t.append("thanks"));
+    t.clock.now++;
+    await t.harness.behavior.callRpc("items_reopen", { id: item.id });
+    t.clock.now++;
+
+    t.fetch.mockResolvedValueOnce(Response.json({
+      answers: [{ type: "predicate", name: `answered_${item.id}`, probability: 0.9 }],
+    }));
+    await t.emit(t.append("What is the time?"));
+    // Only the new message is checked; "Blue" and "thanks" are older than the reopen.
+    expect(t.fetch).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(JSON.parse(String(t.fetch.mock.calls[1]![1]?.body)).input).message).toBe("What is the time?");
+  });
+
+  it("does not let a delayed retry close a reopened item", async () => {
+    const t = await setupAnswers({}, 50);
+    const item = await t.add("Which color should I use?");
+    t.clock.now++;
+    t.fetch.mockRejectedValueOnce(new Error("connect ETIMEDOUT"));
+    await t.emit(t.append("Blue"));
+    t.clock.now++;
+    t.fetch.mockResolvedValueOnce(Response.json({
+      answers: [{ type: "predicate", name: `answered_${item.id}`, probability: 0.9 }],
+    }));
+    await t.emit(t.append("Use blue"));
+    expect(await t.list()).toEqual([]);
+    t.clock.now++;
+    await t.harness.behavior.callRpc("items_reopen", { id: item.id });
+
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(t.fetch).toHaveBeenCalledTimes(2);
+    expect(await t.list()).toMatchObject([{ id: item.id, status: "open" }]);
+  });
+
+  it("sends every decision of a card with several decisions", async () => {
+    const t = await setupAnswers();
+    const two = card();
+    const decision = two.payload.data.decisions[0]!;
+    two.payload.data.decisions = [decision, {
+      ...decision, question: "Which region?", options: [{ label: "EU", does: "e" }, { label: "US", does: "u" }],
+    }];
+    await t.harness.behavior.emitThreadEvent("interaction.pending", { thread: t.thread(threadId), interaction: two as never });
+    const [item] = await t.list();
+    t.fetch.mockResolvedValueOnce(Response.json({
+      answers: [{ type: "predicate", name: `answered_${item!.id}`, probability: 0.2 }],
+    }));
+    await t.emit(t.append("Use Pick A"));
+    const body = JSON.parse(String(t.fetch.mock.calls[0]![1]?.body));
+    expect(JSON.parse(body.input).openItems[0].decisions).toEqual([
+      { question: "Which database?", options: ["Pick A", "Pick B"] },
+      { question: "Which region?", options: ["EU", "US"] },
+    ]);
+    expect(body.questions[0].instructions).toContain("settles every one of them");
+    expect(await t.list()).toHaveLength(1);
   });
 
   it("leaves the item open for unrelated user messages", async () => {

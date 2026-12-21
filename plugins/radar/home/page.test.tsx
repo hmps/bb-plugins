@@ -745,6 +745,22 @@ describe("resolve the other items of a thread", () => {
     await waitFor(() => expect(callsTo(slot, "home_dismiss_many")).toEqual([{ ids: ["inb_approve"] }]));
   });
 
+  it("sends more than 100 items in batches of 100", async () => {
+    const many = Array.from({ length: 102 }, (_, index) =>
+      item({ id: `inb_m${index}`, question: `Question ${index}?`, readAt: NOW - MINUTE }));
+    const slot = renderHome({ rpc: rpcFor(overview({ open: many })) });
+    await screen.findAllByTestId("home-card");
+    press("j");
+    press("e");
+    await waitFor(() => expect(offer()?.textContent).toContain("the other 101 items"));
+    press("E", document.body, { shiftKey: true });
+    await waitFor(() => expect(callsTo(slot, "home_dismiss_many")).toHaveLength(2));
+    const [first, second] = callsTo(slot, "home_dismiss_many") as { ids: string[] }[];
+    expect(first!.ids).toHaveLength(100);
+    expect(second!.ids).toHaveLength(1);
+    expect((await screen.findByTestId("home-flash")).textContent).toContain("Resolved 101 items");
+  });
+
   it("makes no offer when the thread has no other open item", async () => {
     const slot = renderHome();
     await screen.findAllByTestId("home-card");

@@ -199,6 +199,33 @@ export function clip(value: string, max: number): string {
   return value.length <= max ? value : `${value.slice(0, max - 1)}…`;
 }
 
+/**
+ * The fields a card item keeps when it becomes a plain item: one decision's
+ * option labels and suggested option, and every decision in the context.
+ */
+export function cardAsPlainItem(item: Pick<Item, "card" | "context" | "options" | "recommendation">): {
+  options: string[] | null;
+  recommendation: string | null;
+  context: string | null;
+} {
+  const decisions = item.card?.decisions ?? [];
+  if (!decisions.length) return { options: item.options, recommendation: item.recommendation, context: item.context };
+  const single = decisions.length === 1 ? decisions[0]! : null;
+  const options = single ? cleanOptions(single.options.map((option) => option.label)) : null;
+  const suggested = single && single.suggested !== null ? single.options[single.suggested]?.label : undefined;
+  const blocks = decisions.map((decision, index) => {
+    const head = decisions.length > 1 ? `**${index + 1}. ${decision.question}**` : `**${decision.question}**`;
+    const lines = decision.options.map((option, at) =>
+      `- ${option.label}${option.does ? ` — ${option.does}` : ""}${at === decision.suggested ? " (suggested)" : ""}`);
+    return [head, decision.context.trim(), ...lines].filter(Boolean).join("\n");
+  });
+  return {
+    options,
+    recommendation: suggested ? clip(suggested, LIMITS.recommendation) : item.recommendation,
+    context: clip([item.context?.trim(), ...blocks].filter(Boolean).join("\n\n"), LIMITS.context),
+  };
+}
+
 function clipOrNull(value: string | null | undefined, max: number): string | null {
   if (value === null || value === undefined) return null;
   const trimmed = value.trim();
@@ -530,16 +557,31 @@ export function createStore(
    * plain item: its card was cancelled, so an answer goes to the thread as a
    * message.
    */
+  /**
+   * Opens a closed item again. A card item becomes a plain item: its card was
+   * cancelled, so its decisions move into the options and the context.
+   */
   function reopen(id: string): Item {
     const at = now();
+    const before = require(id);
+    const plain = before.source === "card" && before.card ? cardAsPlainItem(before) : null;
     db.prepare(
       `UPDATE items
           SET status = 'open', closed_at = NULL, close_reason = NULL, answer = NULL, read_at = NULL,
               updated_at = MAX(updated_at + 1, ?),
               source = CASE WHEN source = 'card' THEN 'tool' ELSE source END,
-              card = NULL, interaction_id = NULL
+              card = NULL, interaction_id = NULL,
+              options = CASE WHEN ? THEN ? ELSE options END,
+              recommendation = CASE WHEN ? THEN ? ELSE recommendation END,
+              context = CASE WHEN ? THEN ? ELSE context END
         WHERE id = ? AND status = 'closed'`,
-    ).run(at, id);
+    ).run(
+      at,
+      plain ? 1 : 0, plain?.options ? JSON.stringify(plain.options) : null,
+      plain ? 1 : 0, plain?.recommendation ?? null,
+      plain ? 1 : 0, plain?.context ?? null,
+      id,
+    );
     return require(id);
   }
 

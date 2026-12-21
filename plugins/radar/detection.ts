@@ -448,7 +448,7 @@ function requestFailureCause(error: unknown, redact: (text: string) => string): 
 export function answerInstructions(id: string): string {
   return `Does the user's message answer open item ${JSON.stringify(id)}, or make it no longer needed? ` +
     "previousReply is the agent's message just before the user's message (null when unknown); " +
-    "the user's message most often replies to it. An item's excerpt is the passage the ask came from. " +
+    "the user's message most often replies to it. An item's excerpt is the passage the ask came from. When an item lists several decisions, count it only when the message settles every one of them. " +
     "Count these: an explicit choice, approval, refusal, or confirmation that the task is done; " +
     "a short reply such as \"yes\", \"ok\", \"go\", \"no\", \"ja\", or \"kör\" when previousReply asks this item's " +
     "question again, in other words, with more detail, or as part of a larger plan that includes it; " +

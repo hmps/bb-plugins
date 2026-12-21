@@ -118,6 +118,8 @@ const TAB_LIMIT = 4;
 const FLASH_MS = 4_000;
 /** How long the resolve-the-others offer waits for an action. */
 const OFFER_MS = 15_000;
+/** The most ids one home_dismiss_many call takes. */
+const DISMISS_BATCH = 100;
 /** Close reasons that detection sets; the user can reopen these items. */
 const REOPENABLE = new Set(["answered-in-thread", "resolved"]);
 /** The side-panel tab that shows a thread's chat. */
@@ -1691,12 +1693,19 @@ function HomePage(_props: PluginNavPanelProps) {
     const ids = offerIds;
     setOffer(null);
     for (const id of ids) setBusy(id, true);
-    let result: { resolved: number; failed: string[] };
+    const result = { resolved: 0, failed: [] as string[] };
     try {
-      result = await rpc.call("home_dismiss_many", { ids });
+      // The RPC takes at most DISMISS_BATCH ids per call.
+      for (let at = 0; at < ids.length; at += DISMISS_BATCH) {
+        const batch = await rpc.call("home_dismiss_many", { ids: ids.slice(at, at + DISMISS_BATCH) });
+        result.resolved += batch.resolved;
+        result.failed.push(...batch.failed);
+      }
     } catch (error) {
       experimental_showErrorToast({ error, fallbackMessage: "Could not resolve the items" });
       for (const id of ids) setBusy(id, false);
+      // An earlier batch can have closed some of them.
+      requestRefresh(rpc);
       return;
     }
     for (const id of ids) setBusy(id, false);

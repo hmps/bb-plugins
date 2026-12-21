@@ -415,7 +415,10 @@ export type DetectionOutcome =
   | "resolved-only" // no ask, but one or more open items resolved
   | "error";
 
-export type AnswerCheckItem = Pick<Item, "id" | "kind" | "question" | "options" | "recommendation" | "excerpt">;
+export type AnswerCheckItem = Pick<Item, "id" | "kind" | "question" | "options" | "recommendation" | "excerpt"> & {
+  /** Each decision of a card item with more than one decision. */
+  decisions?: { question: string; options: string[] }[];
+};
 
 /** A user message in a thread, and the agent message it most likely replies to. */
 export interface AnswerCheckInput {
