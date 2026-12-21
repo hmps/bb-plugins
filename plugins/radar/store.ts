@@ -82,7 +82,7 @@ const SCHEMA = [
      created_at INTEGER NOT NULL
    )`,
   `CREATE INDEX IF NOT EXISTS rejected_examples_created ON rejected_examples (created_at)`,
-  // One row per "Already resolved" and "Don't show again". No foreign key:
+  // One row per user action on an item (LogAction). No foreign key:
   // the rows outlive the item and its example.
   `CREATE TABLE IF NOT EXISTS action_log (
      id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -113,7 +113,13 @@ const SCHEMA = [
     ORDER BY e.created_at`,
 ];
 
-export type LogAction = "resolved" | "rejected";
+/**
+ * "resolved" and "rejected": the user's Already resolved and Don't show again.
+ * "auto-resolved": a user message in the thread answered the item.
+ * "reopened": the user opened an auto-closed item again.
+ */
+export const LOG_ACTIONS = ["resolved", "rejected", "auto-resolved", "reopened"] as const;
+export type LogAction = (typeof LOG_ACTIONS)[number];
 
 /** One row of the action log. */
 export interface ActionLogEntry {
@@ -300,7 +306,8 @@ export interface DetectionLogRow {
   id: number;
   threadId: string;
   at: number;
-  outcome: DetectionOutcome | "answered-in-thread" | "active-thread";
+  /** "answer-miss" and "answer-error": an answer check that closed nothing. */
+  outcome: DetectionOutcome | "answered-in-thread" | "answer-miss" | "answer-error" | "active-thread";
   scores: unknown;
   passTwoRan: boolean;
   createdIds: string[];
@@ -515,6 +522,24 @@ export function createStore(
               answer = ?, snoozed_until = NULL
         WHERE id = ? AND status != 'closed'`,
     ).run(at, at, reason, answer === null ? null : clip(answer, LIMITS.answer), id);
+    return require(id);
+  }
+
+  /**
+   * Opens a closed item again, unread, with no answer. A card item becomes a
+   * plain item: its card was cancelled, so an answer goes to the thread as a
+   * message.
+   */
+  function reopen(id: string): Item {
+    const at = now();
+    db.prepare(
+      `UPDATE items
+          SET status = 'open', closed_at = NULL, close_reason = NULL, answer = NULL, read_at = NULL,
+              updated_at = MAX(updated_at + 1, ?),
+              source = CASE WHEN source = 'card' THEN 'tool' ELSE source END,
+              card = NULL, interaction_id = NULL
+        WHERE id = ? AND status = 'closed'`,
+    ).run(at, id);
     return require(id);
   }
 
@@ -811,6 +836,7 @@ export function createStore(
     unsnooze,
     setMessageSeq,
     close,
+    reopen,
     closeThread,
     list,
     listThreadPage,

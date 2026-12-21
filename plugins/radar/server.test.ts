@@ -105,7 +105,7 @@ async function setup(options: {
       plugins: { callRpc: async () => ({ ok: true, channels: ["web"] }) },
     } as never,
   });
-  await createInboxPlugin({ createDetector, now: () => clock.now, legacyDataDir: null })(bb);
+  await createInboxPlugin({ createDetector, now: () => clock.now, legacyDataDir: null, answerRetryMs: 0 })(bb);
 
   const calls = (path: string) => harness.inspection.sdk.callsTo(path) as Record<string, unknown>[][];
   const pings = () => calls("plugins.callRpc").map(([args]) => args!);
@@ -166,6 +166,12 @@ describe("answers in the thread", () => {
     });
     const emit = (sequence: number) =>
       t.harness.behavior.emitThreadEvent("experimental_thread.events", { thread: t.thread(threadId), sequence });
+    const reply = (text: string) => {
+      rows.push({
+        type: "item/completed", seq: rows.length + 1, createdAt: t.clock.now,
+        data: { item: { type: "agentMessage", text } },
+      });
+    };
     const append = (text: string, data: Record<string, unknown> = {}) => {
       const seq = rows.length + 1;
       rows.push({
@@ -174,7 +180,7 @@ describe("answers in the thread", () => {
       });
       return seq;
     };
-    return { ...t, fetch, add, emit, append };
+    return { ...t, fetch, add, emit, append, reply };
   }
 
   it("closes only the matching item before the turn ends and logs the close", async () => {
@@ -186,6 +192,7 @@ describe("answers in the thread", () => {
     await t.harness.behavior.emitThreadEvent("interaction.pending", {
       thread: t.thread(threadId), interaction: card() as never,
     });
+    const cardItem = (await t.list()).find((item) => item.source === "card");
     await t.emit(oldSeq);
     expect(t.fetch).not.toHaveBeenCalled();
 
@@ -193,6 +200,7 @@ describe("answers in the thread", () => {
       answers: [
         { type: "predicate", name: `answered_${matching.id}`, probability: 0.9 },
         { type: "predicate", name: `answered_${other.id}`, probability: 0.89 },
+        { type: "predicate", name: `answered_${cardItem!.id}`, probability: 0.1 },
       ],
     }));
     const seq = t.append("Use green for the header.");
@@ -205,22 +213,118 @@ describe("answers in the thread", () => {
       expect.objectContaining({ name: `answered_${matching.id}`, type: "predicate" }),
       expect.objectContaining({ name: `answered_${other.id}`, type: "predicate" }),
     ]));
-    expect(body.questions).toHaveLength(2);
+    // The card item is checked too.
+    expect(body.questions).toHaveLength(3);
     expect(JSON.parse(body.input)).toEqual({
+      previousReply: null,
       message: "Use green for the header.",
-      openItems: expect.arrayContaining([{
-        id: matching.id, question: matching.question, options: ["Blue", "Green"], recommendation: "Blue",
-      }]),
+      openItems: expect.arrayContaining([expect.objectContaining({
+        id: matching.id, kind: "decide", question: matching.question, options: ["Blue", "Green"], recommendation: "Blue",
+      })]),
     });
     expect((await t.list()).map((item) => item.source).sort()).toEqual(["card", "tool"]);
     expect(await t.harness.behavior.callRpc("items_get", { id: matching.id })).toMatchObject({
       status: "closed", closeReason: "answered-in-thread", answer: "Use green for the header.",
     });
-    const log = await t.harness.behavior.runCli(["detections"]);
-    expect(log.stdout).toContain("answered-in-thread");
-    expect(log.stdout).toContain(matching.id);
-    expect(log.stdout).not.toContain(other.id);
+    const log = await t.harness.behavior.runCli(["detections", "--json"]);
+    expect(JSON.parse(log.stdout)).toMatchObject([{ outcome: "answered-in-thread", resolvedIds: [matching.id] }]);
     expect(t.detect).not.toHaveBeenCalled();
+  });
+
+  it("closes a card item that the user answers in the thread and cancels its card", async () => {
+    const t = await setupAnswers();
+    await t.harness.behavior.emitThreadEvent("interaction.pending", {
+      thread: t.thread(threadId), interaction: card() as never,
+    });
+    const [item] = await t.list();
+    expect(item).toMatchObject({ source: "card" });
+    t.reply("Which database do you want: A or B?");
+    t.fetch.mockResolvedValueOnce(Response.json({
+      answers: [{ type: "predicate", name: `answered_${item!.id}`, probability: 0.75 }],
+    }));
+    await t.emit(t.append("Ja"));
+
+    const body = JSON.parse(String(t.fetch.mock.calls[0]![1]?.body));
+    expect(JSON.parse(body.input)).toMatchObject({ previousReply: "Which database do you want: A or B?", message: "Ja" });
+    expect(t.calls("threads.interactions.cancel")).toEqual([[expect.objectContaining({ threadId, interactionId: "pint_1" })]]);
+    expect(await t.harness.behavior.callRpc("items_get", { id: item!.id })).toMatchObject({
+      status: "closed", closeReason: "answered-in-thread", answer: "Ja",
+    });
+    expect(t.sends()).toHaveLength(0);
+    const log = await t.harness.behavior.runCli(["log", "--action", "auto-resolved", "--json"]);
+    expect(JSON.parse(log.stdout)).toMatchObject([{ itemId: item!.id, action: "auto-resolved", source: "card" }]);
+  });
+
+  it("logs a miss with the item scores", async () => {
+    const t = await setupAnswers();
+    const item = await t.add("Which color should I use?");
+    t.fetch.mockResolvedValueOnce(Response.json({
+      answers: [{ type: "predicate", name: `answered_${item.id}`, probability: 0.2 }],
+    }));
+    await t.emit(t.append("What is the time?"));
+    const log = await t.harness.behavior.runCli(["detections", "--json"]);
+    expect(JSON.parse(log.stdout)).toMatchObject([{
+      outcome: "answer-miss", threadId, resolvedIds: [], scores: { answered: { [item.id]: 0.2 } },
+    }]);
+    expect((await t.harness.behavior.runCli(["detections"])).stdout).toContain(`answer ${item.id}=0.20`);
+  });
+
+  it("logs a failed check and tries once more", async () => {
+    const t = await setupAnswers();
+    const item = await t.add("Which color should I use?");
+    t.fetch.mockRejectedValueOnce(new Error("connect ETIMEDOUT"));
+    t.fetch.mockRejectedValueOnce(new Error("connect ETIMEDOUT"));
+    await t.emit(t.append("Use green"));
+    await vi.waitFor(() => expect(t.fetch).toHaveBeenCalledTimes(2));
+    await vi.waitFor(async () => {
+      const rows = JSON.parse((await t.harness.behavior.runCli(["detections", "--json"])).stdout);
+      expect(rows).toMatchObject([
+        { outcome: "answer-error", scores: { items: [item.id], retry: false } },
+        { outcome: "answer-error", scores: { items: [item.id], retry: true } },
+      ]);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(t.fetch).toHaveBeenCalledTimes(2);
+    expect(await t.list()).toEqual([item]);
+  });
+
+  it("closes the item when the retry finds the answer", async () => {
+    const t = await setupAnswers();
+    const item = await t.add("Which color should I use?");
+    t.fetch.mockRejectedValueOnce(new Error("connect ETIMEDOUT"));
+    t.fetch.mockResolvedValueOnce(Response.json({
+      answers: [{ type: "predicate", name: `answered_${item.id}`, probability: 0.9 }],
+    }));
+    await t.emit(t.append("Use green"));
+    await vi.waitFor(async () => expect(await t.list()).toEqual([]));
+    expect(await t.harness.behavior.callRpc("items_get", { id: item.id })).toMatchObject({
+      closeReason: "answered-in-thread", answer: "Use green",
+    });
+  });
+
+  it("reopens an item that was answered in the thread", async () => {
+    const t = await setupAnswers();
+    await t.harness.behavior.emitThreadEvent("interaction.pending", {
+      thread: t.thread(threadId), interaction: card() as never,
+    });
+    const [item] = await t.list();
+    t.fetch.mockResolvedValueOnce(Response.json({
+      answers: [{ type: "predicate", name: `answered_${item!.id}`, probability: 0.9 }],
+    }));
+    await t.emit(t.append("Pick B"));
+    expect(await t.list()).toEqual([]);
+
+    const reopened = await t.harness.behavior.callRpc("items_reopen", { id: item!.id });
+    expect(reopened).toMatchObject({ status: "open", closeReason: null, answer: null, source: "tool", card: null });
+    expect(await t.list()).toMatchObject([{ id: item!.id, status: "open" }]);
+    const log = await t.harness.behavior.runCli(["log", "--action", "reopened", "--json"]);
+    expect(JSON.parse(log.stdout)).toMatchObject([{ itemId: item!.id, action: "reopened" }]);
+    await expect(t.harness.behavior.callRpc("items_reopen", { id: item!.id })).rejects.toThrow(/not closed by detection/);
+
+    await t.harness.behavior.callRpc("items_close", { id: item!.id });
+    await expect(t.harness.behavior.callRpc("items_reopen", { id: item!.id })).rejects.toThrow(/not closed by detection/);
+    const cli = await t.harness.behavior.runCli(["log", "--action", "nope"]);
+    expect(cli.exitCode).not.toBe(0);
   });
 
   it("leaves the item open for unrelated user messages", async () => {
@@ -1222,6 +1326,24 @@ describe("Home RPC (home_*)", () => {
     expect(byId.get(gone.id)).toMatchObject({ status: "closed", closeReason: "dismissed" });
     expect(byId.get(noise.id)).toMatchObject({ status: "closed", closeReason: "rejected" });
     expect(t.sentText(0)).toContain("Option B");
+  });
+
+  it("resolves several items at once with no message and one log row each", async () => {
+    const t = await setup();
+    const one = await ask(t, "One?");
+    const two = await ask(t, "Two?");
+    const done = await ask(t, "Done already?");
+    const keep = await ask(t, "Keep?");
+    await t.harness.behavior.callRpc("home_done", { id: done.id });
+    const sent = t.sends().length;
+
+    expect(await t.harness.behavior.callRpc("home_dismiss_many", { ids: [one.id, two.id, done.id, "inb_missing"] }))
+      .toEqual({ resolved: 2, failed: [] });
+    expect(t.sends()).toHaveLength(sent);
+    const view = await overview(t);
+    expect(view.open.map((item) => item.id)).toEqual([keep.id]);
+    const rows = JSON.parse((await t.harness.behavior.runCli(["log", "--action", "resolved", "--json"])).stdout) as Array<{ itemId: string }>;
+    expect(rows.map((row) => row.itemId).sort()).toEqual([one.id, two.id].sort());
   });
 
   it("logs resolved and rejected items, sends no thread message for a resolve, and lists both", async () => {

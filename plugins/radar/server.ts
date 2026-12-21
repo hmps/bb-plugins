@@ -53,6 +53,7 @@ import {
   askInputSchema,
   itemKindSchema,
   rpcContract,
+  type AnswerCheckInput,
   type AnswerCheckResult,
   type AnswerImage,
   type AskInput,
@@ -68,7 +69,7 @@ import {
   type RejectedExample,
 } from "./contract";
 import { createDetector as defaultCreateDetector } from "./detection";
-import { clip, createStore, type NewItem, type ThreadSnapshot } from "./store";
+import { LOG_ACTIONS, clip, createStore, type LogAction, type NewItem, type ThreadSnapshot } from "./store";
 
 export { rpcContract };
 
@@ -79,6 +80,10 @@ const DISCOVERY_PAGE = 100;
 const NO_KEY_REASON = "no OpenAI API key set";
 const NUDGE_DATE_KEY = "nudge-date";
 const ANSWER_EVENT_PAGE = 100;
+/** The wait before a failed answer check runs again (once). */
+const ANSWER_RETRY_MS = 60_000;
+/** The end of the agent message an answer check reads with the user message. */
+const PREVIOUS_REPLY_MAX = 3_000;
 /** Closed items home_overview reads to find the few closed in the last day. */
 const HOME_CLOSED_SCAN = 100;
 const HOME_OK = { ok: true as const };
@@ -129,6 +134,8 @@ export interface InboxDeps {
   now?: () => number;
   /** bb's data directory, where the Inbox and Home data to import live. Default: the server's. */
   legacyDataDir?: string | null;
+  /** The wait before a failed answer check runs again, once. Default ANSWER_RETRY_MS. */
+  answerRetryMs?: number;
 }
 
 type ThreadLike = {
@@ -324,6 +331,7 @@ export function handMessage(item: Item, note: string | undefined): string {
 export function createInboxPlugin(deps: InboxDeps = {}) {
   const createDetector = deps.createDetector ?? defaultCreateDetector;
   const now = deps.now ?? Date.now;
+  const answerRetryMs = deps.answerRetryMs ?? ANSWER_RETRY_MS;
 
   return async function plugin(bb: BbPluginApi) {
     const settings = bb.settings.define({
@@ -360,7 +368,7 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
         label: "Answer threshold",
         description: "An item closes as answered in thread when its score is at or above this (0-1).",
         experimental_schema: z.number().min(0).max(1),
-        default: 0.8,
+        default: 0.7,
       },
       pings: {
         type: "boolean",
@@ -796,7 +804,7 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
       const afterSeq = answerCursors.get(id) ?? 0;
       if (sequence <= afterSeq) return;
 
-      const items = store.threadItems(id).filter((item) => item.source !== "card" && item.status === "open");
+      const items = store.threadItems(id).filter((item) => item.status === "open");
       if (!items.length) {
         answerCursors.delete(id);
         return;
@@ -807,7 +815,7 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
         return;
       }
       const oldest = Math.max(answerChecksStartedAt, Math.min(...items.map((item) => item.createdAt)));
-      const messages: { text: string; at: number }[] = [];
+      const messages: { text: string; at: number; seq: number }[] = [];
       let beforeSeq = sequence + 1;
       // The notification can cover several new events. Use its sequence as
       // the upper bound, and stop at the first event older than the items.
@@ -832,7 +840,7 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
             .filter((part) => part.type === "text")
             .map((part) => part.text).join("\n").trim();
           if (!text || text.startsWith("[Inbox]") || text.startsWith("[bb message from thread:")) continue;
-          messages.push({ text, at: row.createdAt });
+          messages.push({ text, at: row.createdAt, seq: row.seq });
         }
         const last = rows.at(-1);
         if (!last || rows.length < ANSWER_EVENT_PAGE || last.createdAt < oldest) break;
@@ -841,46 +849,137 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
       if (archivedThreads.has(id)) return;
       answerCursors.set(id, sequence);
 
-      for (const { text, at } of messages.reverse()) {
+      for (const { text, at, seq } of messages.reverse()) {
         if (lifetime.signal.aborted || archivedThreads.has(id)) break;
         const candidates = items.filter((item) => item.createdAt <= at && store.get(item.id)?.status === "open");
-        if (candidates.length) await checkAnswer(detector, id, text, candidates);
+        if (!candidates.length) continue;
+        const previousReply = await previousAgentMessage(id, seq);
+        await checkAnswer(detector, id, { message: text, previousReply }, candidates);
       }
     }
 
-    async function checkAnswer(detector: Detector, threadId: string, text: string, items: Item[]): Promise<void> {
+    /**
+     * The end of the agent's last message before event `seq`: the message a
+     * short user reply ("yes") most likely answers. Null when none or on failure.
+     */
+    async function previousAgentMessage(threadId: string, seq: number): Promise<string | null> {
+      try {
+        const rows = await bb.sdk.threads.events.list({
+          threadId,
+          beforeSeq: String(seq),
+          types: ["item/completed"],
+          order: "desc",
+          limit: String(MESSAGE_EVENT_PAGE),
+          signal: lifetime.signal,
+        });
+        for (const row of rows) {
+          if (!isAgentMessage(row)) continue;
+          const text = (row.data as { item?: { text?: unknown } }).item?.text;
+          if (typeof text !== "string" || text.trim() === "") continue;
+          const trimmed = text.trim();
+          return trimmed.length > PREVIOUS_REPLY_MAX ? `…${trimmed.slice(-PREVIOUS_REPLY_MAX)}` : trimmed;
+        }
+      } catch (error) {
+        bb.log.debug(`answer check: ${threadId}: previous reply: ${errorMessage(error)}`);
+      }
+      return null;
+    }
+
+    /**
+     * Checks one user message against the thread's open items and closes the
+     * matches. Logs every check: a match, a miss, or an error. A failed check
+     * runs once more after answerRetryMs.
+     */
+    async function checkAnswer(
+      detector: Detector,
+      threadId: string,
+      input: AnswerCheckInput,
+      items: Item[],
+      retry = true,
+    ): Promise<void> {
       const at = now();
+      const base = { threadId, at, passTwoRan: false, createdIds: [], repeatedIds: [] };
       let result: AnswerCheckResult;
       try {
-        result = await detector.checkAnswer(text, items.map(({ id, question, options, recommendation }) => ({
-          id, question, options, recommendation,
+        result = await detector.checkAnswer(input, items.map(({ id, kind, question, options, recommendation, excerpt }) => ({
+          id, kind, question, options, recommendation, excerpt,
         })), lifetime.signal);
       } catch (error) {
-        bb.log.warn(`answer check: ${threadId}: ${errorMessage(error)}`);
+        if (lifetime.signal.aborted) return;
+        const message = errorMessage(error);
+        bb.log.warn(`answer check: ${threadId}: ${message}${retry ? "; trying again later" : ""}`);
+        store.logDetection({
+          ...base,
+          outcome: "answer-error",
+          scores: { items: items.map((item) => item.id), retry },
+          resolvedIds: [],
+          durationMs: now() - at,
+          error: clip(message, 1000),
+        });
+        if (retry) scheduleAnswerRetry(detector, threadId, input, items);
         return;
       }
       if (lifetime.signal.aborted || archivedThreads.has(threadId)) return;
       const resolvedIds: string[] = [];
       const answered = new Set(result.answeredItemIds);
-      for (const { id } of items) {
-        if (!answered.has(id) || busyItems.has(id) || store.get(id)?.status !== "open") continue;
-        store.close(id, "answered-in-thread", text);
-        resolvedIds.push(id);
+      for (const item of items) {
+        if (!answered.has(item.id)) continue;
+        if (await resolveAnswered(item, input.message)) resolvedIds.push(item.id);
       }
-      if (!resolvedIds.length) return;
       store.logDetection({
-        threadId,
-        at,
-        outcome: "answered-in-thread",
+        ...base,
+        outcome: resolvedIds.length ? "answered-in-thread" : "answer-miss",
         scores: { answered: result.scores },
-        passTwoRan: false,
-        createdIds: [],
-        repeatedIds: [],
         resolvedIds,
         durationMs: now() - at,
         error: null,
       });
-      publish();
+      if (resolvedIds.length) publish();
+    }
+
+    function scheduleAnswerRetry(detector: Detector, threadId: string, input: AnswerCheckInput, items: Item[]): void {
+      const timer = setTimeout(() => {
+        lifetime.signal.removeEventListener("abort", cancel);
+        if (lifetime.signal.aborted || archivedThreads.has(threadId)) return;
+        const open = items.filter((item) => store.get(item.id)?.status === "open");
+        if (!open.length) return;
+        void checkAnswer(detector, threadId, input, open, false)
+          .catch((error) => bb.log.warn(`answer check: ${threadId}: ${errorMessage(error)}`));
+      }, answerRetryMs);
+      const cancel = () => clearTimeout(timer);
+      lifetime.signal.addEventListener("abort", cancel, { once: true });
+    }
+
+    /**
+     * Closes an item that a user message in its thread answered. A card is
+     * cancelled first, as Done on Home does, so no stale card stays in the
+     * thread. Writes an "auto-resolved" row to the action log.
+     */
+    async function resolveAnswered(item: Item, text: string): Promise<boolean> {
+      if (busyItems.has(item.id) || store.get(item.id)?.status !== "open") return false;
+      busyItems.add(item.id);
+      try {
+        if (item.source === "card" && item.card) {
+          try {
+            await bb.sdk.threads.interactions.cancel({
+              threadId: item.threadId,
+              interactionId: item.card.interactionId,
+            });
+          } catch (error) {
+            // The card settled in its thread meanwhile: that closes the item.
+            if (!(await refreshCard(item))) {
+              bb.log.warn(`answer check: card ${item.card.interactionId} not cancelled: ${errorMessage(error)}`);
+            }
+            return false;
+          }
+        }
+        if (store.get(item.id)?.status !== "open") return false;
+        store.close(item.id, "answered-in-thread", text);
+        logSafely(item, "auto-resolved", text);
+        return true;
+      } finally {
+        busyItems.delete(item.id);
+      }
     }
 
     async function runDetection(thread: ThreadLike, reply: string, idleAt: number): Promise<void> {
@@ -1074,7 +1173,7 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
     }
 
     /** The item is closed already: a failed log write must not undo that. */
-    function logSafely(item: Item, action: "resolved" | "rejected", reason: string | null, exampleId?: string): void {
+    function logSafely(item: Item, action: LogAction, reason: string | null, exampleId?: string): void {
       try {
         store.logAction(item, action, reason, exampleId);
       } catch (error) {
@@ -1237,6 +1336,39 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
         if (messages.length === TIMELINE_LIMIT) break;
       }
       return messages.reverse();
+    }
+
+    /** Close reasons that detection sets, which the user can undo with Reopen. */
+    const REOPENABLE = new Set<string>(["answered-in-thread", "resolved"]);
+    const reopenItem = (id: string) =>
+      exclusive(id, async () => {
+        const item = store.get(id);
+        if (item === null) refuse("not_found", `no inbox item ${id}`);
+        if (item.status !== "closed" || !REOPENABLE.has(item.closeReason ?? "")) {
+          refuse("conflict", `${id} was not closed by detection (${item.closeReason ?? item.status})`);
+        }
+        const reopened = store.reopen(id);
+        logSafely(item, "reopened", null);
+        publish();
+        return reopened;
+      });
+
+    /** Already resolved for each item: no message. Skips items closed meanwhile. */
+    async function dismissMany(ids: readonly string[]): Promise<{ resolved: number; failed: string[] }> {
+      let resolved = 0;
+      const failed: string[] = [];
+      for (const id of new Set(ids)) {
+        const item = store.get(id);
+        if (item === null || item.status === "closed") continue;
+        try {
+          const closed = await dismissItem(id);
+          if (closed.closeReason === "dismissed") resolved++;
+        } catch (error) {
+          bb.log.warn(`resolve ${id}: ${errorMessage(error)}`);
+          failed.push(id);
+        }
+      }
+      return { resolved, failed };
     }
 
     function closeById(id: string, reason: string | undefined): Item {
@@ -1424,6 +1556,7 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
       examples_delete: ({ id }) => ({ deleted: store.deleteExample(id) }),
       items_hand_to_parent: ({ id, note }) => handToParent(id, note),
       items_close: ({ id, reason }) => closeById(id, reason),
+      items_reopen: ({ id }) => reopenItem(id),
       async status() {
         return { detection: (await detection()).status, ...store.counts() };
       },
@@ -1483,6 +1616,11 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
         await closeOnHome(id);
         return HOME_OK;
       },
+      async home_reopen({ id }) {
+        await reopenItem(id);
+        return HOME_OK;
+      },
+      home_dismiss_many: ({ ids }) => dismissMany(ids),
       async home_hand_to_parent({ id }) {
         await handToParent(id, undefined);
         return HOME_OK;
@@ -1698,6 +1836,15 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
               return { exitCode: 0, stdout: `Closed ${item.id}.\n` };
             },
           }),
+          reopen: cliCommand({
+            summary: "Open an item that detection closed (answered in thread or resolved) again",
+            positionals: [{ name: "id", description: "Item id (inb_…)", required: true }],
+            options: { json },
+            async run({ positionals, options }) {
+              const item = await cliAction(() => reopenItem(positionals.id));
+              return actionResult(item, options.json, `Reopened ${item.id}.`);
+            },
+          }),
           dismiss: cliCommand({
             summary: "Dismiss an inbox item; sends no message (a card is cancelled)",
             positionals: [{ name: "id", description: "Item id (inb_…)", required: true }],
@@ -1734,19 +1881,19 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
             },
           }),
           log: cliCommand({
-            summary: "List the Already resolved and Don't show again actions (newest first)",
+            summary: "List the Already resolved, Don't show again, auto-resolved, and reopened actions (newest first)",
             options: {
               json,
-              action: { type: "string", description: "Only this action: resolved or rejected" },
+              action: { type: "string", description: `Only this action: ${LOG_ACTIONS.join(", ")}` },
               limit: { type: "integer", min: 1, max: 1000, default: 50, description: "At most this many rows (1-1000, default 50)" },
             },
             run({ options }) {
               const action = options.action;
-              if (action !== undefined && action !== "resolved" && action !== "rejected") {
-                throw new PluginCliError("--action: use resolved or rejected", { code: "invalid_input" });
+              if (action !== undefined && !(LOG_ACTIONS as readonly string[]).includes(action)) {
+                throw new PluginCliError(`--action: use ${LOG_ACTIONS.join(", ")}`, { code: "invalid_input" });
               }
               const limit = options.limit;
-              const rows = store.listActions({ action, limit });
+              const rows = store.listActions({ action: action as LogAction | undefined, limit });
               if (options.json) return { exitCode: 0, stdout: `${JSON.stringify(rows, null, 2)}\n` };
               if (rows.length === 0) return { exitCode: 0, stdout: "No logged actions.\n" };
               const lines = rows.map((row) => {
@@ -1825,9 +1972,13 @@ export function createInboxPlugin(deps: InboxDeps = {}) {
               if (options.json) return { exitCode: 0, stdout: `${JSON.stringify(rows, null, 2)}\n` };
               if (rows.length === 0) return { exitCode: 0, stdout: "No detections logged.\n" };
               const lines = rows.map((row) => {
-                const scores = row.scores as { ask?: number | null } | null;
+                const scores = row.scores as { ask?: number | null; answered?: Record<string, number> } | null;
                 const askScore = typeof scores?.ask === "number" ? scores.ask.toFixed(2) : "-";
+                const answered = Object.entries(scores?.answered ?? {})
+                  .map(([id, score]) => `${id}=${score.toFixed(2)}`)
+                  .join(",");
                 const ids = [
+                  answered ? `answer ${answered}` : "",
                   row.createdIds.length ? `created ${row.createdIds.join(",")}` : "",
                   row.repeatedIds.length ? `repeated ${row.repeatedIds.join(",")}` : "",
                   row.resolvedIds.length ? `resolved ${row.resolvedIds.join(",")}` : "",
