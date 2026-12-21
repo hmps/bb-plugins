@@ -346,6 +346,11 @@ export const rpcContract = defineRpcContract({
     }),
     output: itemSchema,
   },
+  /**
+   * Opens an item that detection closed ("answered-in-thread" or "resolved")
+   * again. A card item comes back as a plain item; its card stays cancelled.
+   */
+  items_reopen: { input: idInput, output: itemSchema },
   /** Closes with "closed" (no message to the thread). */
   items_close: {
     input: idInput.extend({
@@ -410,7 +415,14 @@ export type DetectionOutcome =
   | "resolved-only" // no ask, but one or more open items resolved
   | "error";
 
-export type AnswerCheckItem = Pick<Item, "id" | "question" | "options" | "recommendation">;
+export type AnswerCheckItem = Pick<Item, "id" | "kind" | "question" | "options" | "recommendation" | "excerpt">;
+
+/** A user message in a thread, and the agent message it most likely replies to. */
+export interface AnswerCheckInput {
+  message: string;
+  /** The agent's last message before the user message, clipped, or null. */
+  previousReply: string | null;
+}
 
 export interface AnswerCheckResult {
   scores: Record<string, number>;
@@ -442,7 +454,7 @@ export interface DetectionResult {
 
 export interface Detector {
   detect(input: DetectionInput, signal?: AbortSignal): Promise<DetectionResult>;
-  checkAnswer(message: string, items: AnswerCheckItem[], signal?: AbortSignal): Promise<AnswerCheckResult>;
+  checkAnswer(input: AnswerCheckInput, items: AnswerCheckItem[], signal?: AbortSignal): Promise<AnswerCheckResult>;
 }
 
 export interface DetectorOptions {
@@ -452,7 +464,7 @@ export interface DetectorOptions {
   askThreshold: number;
   /** An open item resolves when its score >= resolveThreshold. Default 0.8. */
   resolveThreshold: number;
-  /** A user message answers an item when its score >= answerThreshold. Default 0.8. */
+  /** A user message answers an item when its score >= answerThreshold. Default 0.7. */
   answerThreshold: number;
   /** Injected for tests. Defaults to globalThis.fetch. */
   fetch?: typeof fetch;

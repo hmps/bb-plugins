@@ -676,13 +676,28 @@ describe("inbox detection", () => {
     const { fetch } = setup("");
     fetch.mockResolvedValueOnce(Response.json({ answers: [predicate(`answered_${openItem.id}`, 0.9)] }));
     const { checkAnswer } = createDetector({ apiKey, baseUrl: baseUrl + "/", fetch });
-    const result = await checkAnswer("i gave up on that idea", [
+    const result = await checkAnswer({ message: "i gave up on that idea", previousReply: "Shall I deploy to EU?" }, [
       { id: openItem.id, question: openItem.question } as never,
     ]);
     expect(result.answeredItemIds).toEqual([openItem.id]);
     const body = JSON.parse(String(fetch.mock.calls[0][1]?.body));
     expect(body.questions[0].instructions).toContain("dropped or changed the plan");
-    expect(body.questions[0].instructions).toContain("about the same task, does not count");
+    expect(body.questions[0].instructions).toContain("already done or fixed");
+    expect(body.questions[0].instructions).toContain("a follow-up question or a request for more information");
+    expect(JSON.parse(body.input)).toMatchObject({ previousReply: "Shall I deploy to EU?", message: "i gave up on that idea" });
+  });
+
+  it("uses 0.7 as the default answer threshold", async () => {
+    const { fetch } = setup("");
+    fetch.mockResolvedValueOnce(Response.json({
+      answers: [predicate(`answered_${openItem.id}`, 0.7), predicate("answered_inb_other", 0.69)],
+    }));
+    const { checkAnswer } = createDetector({ apiKey, baseUrl: baseUrl + "/", fetch });
+    const result = await checkAnswer({ message: "yes do it", previousReply: null }, [
+      { id: openItem.id, question: openItem.question } as never,
+      { id: "inb_other", question: "Other?" } as never,
+    ]);
+    expect(result.answeredItemIds).toEqual([openItem.id]);
   });
 
   it("returns only items at or above the resolve threshold", async () => {
