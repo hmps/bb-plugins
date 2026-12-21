@@ -14,3 +14,4 @@ Read the records whose scope matches your change. Legacy notes stay in
 | [sdk-fake-skips-server-limits](sdk-fake-skips-server-limits.md) | Server tests with `bb.sdk` stubs | Make each stub refuse what the server refuses, such as an events limit over 100. |
 | [inbox-live-dismiss-advances](inbox-live-dismiss-advances.md) | Live browser checks of inbox actions | Make test items read and adjacent; check the title before each action; undo read marks after. |
 | [secret-mask-over-mask](secret-mask-over-mask.md) | Secret masks for prompt or message text | Mask all text after a secret key and token words to whitespace; do not parse value ends; review with written limits and a differential fuzz. |
+| [undo-auto-close-boundary](undo-auto-close-boundary.md) | Reopen or undo of an automatic close | Block replayed inputs from before the undo (cursor resets, retries); keep the original structured data on the reopened record. |
