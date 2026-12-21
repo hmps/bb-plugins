@@ -318,7 +318,8 @@ export function handMessage(item: Item, note: string | undefined): string {
     lines.push("Options:", ...item.options.map((option) => `- ${option}`));
   }
   if (item.recommendation) lines.push(`Recommendation: ${item.recommendation}`);
-  if (item.card) {
+  // A reopened card item keeps a detached copy of its card: not pending.
+  if (item.source === "card" && item.card) {
     lines.push(
       `Card: ${item.card.interactionId} is still pending in that thread. Answer it with \`bb thread interactions respond ${item.card.interactionId} ${item.threadId} --value '{"answers":[...]}'\`.`,
     );

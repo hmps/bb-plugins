@@ -245,8 +245,10 @@ first, as **Done** does. Each check writes a row to `bb inbox detections`:
 60 seconds. A card with several decisions closes only when the message
 settles all of them. Use **Reopen** in the focus view, or `bb inbox reopen
 <id>`, to undo a wrong close. A message from before the reopen cannot close
-the item again. A reopened card item becomes a plain item (its card stays
-cancelled); its options and decisions stay in the options and the context.
+the item again. A reopened card item becomes a plain item: its card stays
+cancelled, and answers go to the thread as text. It keeps a detached copy of
+the card, so the answer check still sees every decision, and the context
+lists every choice.
 
 Each turn-end run writes one row to `detection_log` (outcome, scores, whether pass 2
 ran, created, repeated and resolved ids, duration, error). The plugin keeps

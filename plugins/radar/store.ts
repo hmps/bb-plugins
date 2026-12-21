@@ -200,8 +200,9 @@ export function clip(value: string, max: number): string {
 }
 
 /**
- * The fields a card item keeps when it becomes a plain item: one decision's
- * option labels and suggested option, and every decision in the context.
+ * The display fields of a card item that becomes a plain item: one decision's
+ * option labels and suggested option, and every decision in the context. The
+ * choices come first; a long context is clipped after them.
  */
 export function cardAsPlainItem(item: Pick<Item, "card" | "context" | "options" | "recommendation">): {
   options: string[] | null;
@@ -213,16 +214,20 @@ export function cardAsPlainItem(item: Pick<Item, "card" | "context" | "options" 
   const single = decisions.length === 1 ? decisions[0]! : null;
   const options = single ? cleanOptions(single.options.map((option) => option.label)) : null;
   const suggested = single && single.suggested !== null ? single.options[single.suggested]?.label : undefined;
-  const blocks = decisions.map((decision, index) => {
-    const head = decisions.length > 1 ? `**${index + 1}. ${decision.question}**` : `**${decision.question}**`;
-    const lines = decision.options.map((option, at) =>
-      `- ${option.label}${option.does ? ` — ${option.does}` : ""}${at === decision.suggested ? " (suggested)" : ""}`);
-    return [head, decision.context.trim(), ...lines].filter(Boolean).join("\n");
-  });
+  const title = (question: string, index: number) =>
+    decisions.length > 1 ? `**${index + 1}. ${question}**` : `**${question}**`;
+  // Every choice first, then the longer decision contexts.
+  const choices = decisions.map((decision, index) => [
+    title(decision.question, index),
+    ...decision.options.map((option, at) =>
+      `- ${option.label}${option.does ? ` — ${option.does}` : ""}${at === decision.suggested ? " (suggested)" : ""}`),
+  ].join("\n"));
+  const contexts = decisions
+    .map((decision, index) => (decision.context.trim() ? `${title(decision.question, index)}\n${decision.context.trim()}` : ""));
   return {
     options,
     recommendation: suggested ? clip(suggested, LIMITS.recommendation) : item.recommendation,
-    context: clip([item.context?.trim(), ...blocks].filter(Boolean).join("\n\n"), LIMITS.context),
+    context: clip([...choices, item.context?.trim(), ...contexts].filter(Boolean).join("\n\n"), LIMITS.context),
   };
 }
 
@@ -558,8 +563,11 @@ export function createStore(
    * message.
    */
   /**
-   * Opens a closed item again. A card item becomes a plain item: its card was
-   * cancelled, so its decisions move into the options and the context.
+   * Opens a closed item again. A card item becomes a plain ("tool") item: its
+   * card was cancelled, so answers go to the thread as text. The card data
+   * stays as a detached copy (no interaction id), so the answer check still
+   * sees every decision. One decision's choices become the options, and the
+   * decisions are written into the context for display.
    */
   function reopen(id: string): Item {
     const at = now();
@@ -570,7 +578,7 @@ export function createStore(
           SET status = 'open', closed_at = NULL, close_reason = NULL, answer = NULL, read_at = NULL,
               updated_at = MAX(updated_at + 1, ?),
               source = CASE WHEN source = 'card' THEN 'tool' ELSE source END,
-              card = NULL, interaction_id = NULL,
+              interaction_id = NULL,
               options = CASE WHEN ? THEN ? ELSE options END,
               recommendation = CASE WHEN ? THEN ? ELSE recommendation END,
               context = CASE WHEN ? THEN ? ELSE context END

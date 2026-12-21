@@ -152,7 +152,10 @@ export const itemSchema = z.object({
   recommendation: z.string().nullable(),
   ref: z.string().nullable(),
   source: itemSourceSchema,
-  /** Set only when source is "card". */
+  /**
+   * The card of a "card" item. A reopened card item ("tool") keeps a detached
+   * copy: its interaction was cancelled, so never answer through it.
+   */
   card: cardSchema.nullable(),
   status: itemStatusSchema,
   /** Epoch ms. */

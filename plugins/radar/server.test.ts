@@ -316,10 +316,12 @@ describe("answers in the thread", () => {
     expect(await t.list()).toEqual([]);
 
     const reopened = (await t.harness.behavior.callRpc("items_reopen", { id: item!.id })) as Item;
-    // The card was cancelled: its choices stay as plain options and context.
+    // The card was cancelled: the item answers as text, and keeps its choices
+    // as options, as context, and as a detached copy of the card.
     expect(reopened).toMatchObject({
-      status: "open", closeReason: null, answer: null, source: "tool", card: null,
+      status: "open", closeReason: null, answer: null, source: "tool",
       options: ["Pick A", "Pick B"], recommendation: "Pick B",
+      card: { interactionId: "pint_1", decisions: [{ question: "Which database?" }] },
     });
     expect(reopened.context).toContain("- Pick A — a");
     expect(reopened.context).toContain("- Pick B — b (suggested)");
@@ -380,6 +382,50 @@ describe("answers in the thread", () => {
     await new Promise((resolve) => setTimeout(resolve, 120));
     expect(t.fetch).toHaveBeenCalledTimes(2);
     expect(await t.list()).toMatchObject([{ id: item.id, status: "open" }]);
+  });
+
+  it("keeps every decision of a reopened card with several decisions in the answer check", async () => {
+    const t = await setupAnswers();
+    const two = card();
+    const decision = two.payload.data.decisions[0]!;
+    two.payload.data.decisions = [decision, {
+      ...decision, question: "Which region?", context: "x".repeat(30_000), suggested: null as unknown as number,
+      options: [{ label: "EU", does: "e" }, { label: "US", does: "u" }],
+    }];
+    await t.harness.behavior.emitThreadEvent("interaction.pending", { thread: t.thread(threadId), interaction: two as never });
+    const [item] = await t.list();
+    t.clock.now++;
+    t.fetch.mockResolvedValueOnce(Response.json({
+      answers: [{ type: "predicate", name: `answered_${item!.id}`, probability: 0.9 }],
+    }));
+    await t.emit(t.append("Pick A, EU"));
+    t.clock.now++;
+    const reopened = (await t.harness.behavior.callRpc("items_reopen", { id: item!.id })) as Item;
+    // The choices come first in the context; a long decision context is clipped after them.
+    expect(reopened.context).toContain("- EU — e");
+    expect(reopened.card?.decisions).toHaveLength(2);
+    expect(reopened.options).toBeNull();
+
+    // No card sync or cancel touches the detached card.
+    const cancels = t.calls("threads.interactions.cancel").length;
+    await t.harness.behavior.emitThreadEvent("interaction.pending", { thread: t.thread(threadId), interaction: card({ id: "pint_2", status: "resolved" }) as never });
+    expect(t.calls("threads.interactions.cancel")).toHaveLength(cancels);
+    expect(await t.list()).toMatchObject([{ id: item!.id, status: "open" }]);
+
+    t.clock.now++;
+    t.fetch.mockResolvedValueOnce(Response.json({
+      answers: [{ type: "predicate", name: `answered_${item!.id}`, probability: 0.2 }],
+    }));
+    await t.emit(t.append("Use Pick A"));
+    const body = JSON.parse(String(t.fetch.mock.calls.at(-1)![1]?.body));
+    expect(JSON.parse(body.input).openItems[0].decisions).toEqual([
+      { question: "Which database?", options: ["Pick A", "Pick B"] },
+      { question: "Which region?", options: ["EU", "US"] },
+    ]);
+    // A reopened item answers as text, not through the cancelled card.
+    await t.harness.behavior.callRpc("items_answer", { id: item!.id, text: "Pick A, EU" });
+    expect(t.calls("threads.interactions.respond")).toHaveLength(0);
+    expect(t.sentText()).toContain("Pick A, EU");
   });
 
   it("sends every decision of a card with several decisions", async () => {
