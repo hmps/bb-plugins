@@ -13,10 +13,19 @@
 // actions, and a Steer box. A "Chat" tab in bb's side panel shows a card's
 // thread beside the page.
 //
+// After Already resolved, Done, or Don't show again, a bar offers to resolve
+// the other open items of the same thread ("Resolve the other N items from
+// <thread>?"). It shows from the first resolve; Shift+E or its button marks
+// them all already resolved (no thread message); Escape, its ✕, or OFFER_MS
+// with no action hides it.
+// Items that detection closed (answered in the thread, or resolved by the
+// agent's reply) show a Reopen button in the focus view.
+//
 // Keyboard: j/k or the arrow keys move the active card (or the focused item
 // in the focus view), Enter opens the focus view, e marks it already resolved, r opens the
-// Steer box, p opens the chat in the side panel, o opens the full thread, and
-// Escape closes a box, leaves the focus view, or clears the active card.
+// Steer box, p opens the chat in the side panel, o opens the full thread,
+// Shift+E accepts the resolve-the-others offer, and Escape closes the offer,
+// a box, leaves the focus view, or clears the active card.
 //
 // The page talks to server.ts through the home_* RPC methods, and imports
 // the contract's types only.
@@ -94,7 +103,9 @@ import {
   RadarGlyph,
   SparkleGlyph,
   SplitGlyph,
+  UndoGlyph,
   UserGlyph,
+  XGlyph,
 } from "./glyphs";
 import { wakeLabel } from "../lib/inbox";
 import { cn } from "../lib/utils";
@@ -105,6 +116,10 @@ export const HOME_PANEL_PATH = "home";
 const TAB_LIMIT = 4;
 /** How long a confirmation line stays on the page. */
 const FLASH_MS = 4_000;
+/** How long the resolve-the-others offer waits for an action. */
+const OFFER_MS = 15_000;
+/** Close reasons that detection sets; the user can reopen these items. */
+const REOPENABLE = new Set(["answered-in-thread", "resolved"]);
 /** The side-panel tab that shows a thread's chat. */
 const CHAT_TAB_ID = "chat";
 const CHAT_TAB = {
@@ -265,6 +280,54 @@ function Flash({ text, count }: { text: string | null; count: number }) {
           {text}
         </p>
       )}
+    </div>
+  );
+}
+
+/** The offer to resolve the other open items of a thread, at the bottom of the page. */
+function OfferBar({
+  count,
+  title,
+  busy,
+  onAccept,
+  onClose,
+}: {
+  count: number;
+  title: string;
+  busy: boolean;
+  onAccept: () => void;
+  onClose: () => void;
+}) {
+  return (
+    <div className="pointer-events-none absolute inset-x-0 bottom-6 z-30 flex justify-center px-4">
+      <div
+        role="status"
+        data-testid="home-bulk-offer"
+        className="pointer-events-auto flex max-w-full items-center gap-3 rounded-lg border border-border bg-surface-raised py-1.5 pr-1.5 pl-3 text-[13px] text-foreground shadow-lg"
+      >
+        <span className="min-w-0 truncate">
+          Resolve the other {count === 1 ? "item" : `${count} items`} from {title}?
+        </span>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={onAccept}
+          className={cn(BUTTON, PRIMARY, "shrink-0")}
+          data-testid="home-bulk-offer-accept"
+        >
+          Resolve {count === 1 ? "it" : "all"}
+          <kbd className="font-sans text-[11px] opacity-70">⇧E</kbd>
+        </button>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close"
+          className={cn(BUTTON, QUIET, "w-8 shrink-0 px-0")}
+          data-testid="home-bulk-offer-close"
+        >
+          <XGlyph className="size-3.5" />
+        </button>
+      </div>
     </div>
   );
 }
@@ -606,6 +669,8 @@ interface Step {
   failure: string;
   /** A confirmation line to show on success. */
   flash?: string;
+  /** On success, offer to resolve the thread's other open items. */
+  offer?: boolean;
 }
 
 /** The writes a card or the focus view makes. Each resolves to success. */
@@ -621,6 +686,8 @@ interface ItemActions {
   hand: (item: HomeItem) => Promise<boolean>;
   openThread: (item: HomeItem) => void;
   openSideChat: (item: HomeItem) => void;
+  /** Open an item that detection closed again. */
+  reopen: (item: HomeItem) => Promise<boolean>;
 }
 
 function tomorrowMorning(now: number): number {
@@ -1251,6 +1318,18 @@ function FocusDetail({
                   You answered: <span className="text-foreground">{item.answer}</span>
                 </p>
               )}
+              {!live && REOPENABLE.has(item.closeReason ?? "") && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void actions.reopen(item)}
+                  className={cn(BUTTON, OUTLINE, "mt-3")}
+                  data-testid="home-focus-reopen"
+                >
+                  <UndoGlyph className="size-3.5" />
+                  Reopen
+                </button>
+              )}
             </TimelineRow>
             {live && (
               <TimelineRow icon={<UserGlyph className="size-3.5" />} last>
@@ -1502,6 +1581,8 @@ function HomePage(_props: PluginNavPanelProps) {
   const [focus, setFocus] = useState<{ id: string; segment: Segment } | null>(null);
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
   const [flash, setFlash] = useState<{ text: string; count: number } | null>(null);
+  /** The thread whose other open items the bar offers to resolve. */
+  const [offer, setOffer] = useState<{ threadId: string; title: string } | null>(null);
   const paneRef = useRef<HTMLDivElement>(null);
   const cardRefs = useRef(new Map<string, HTMLElement>());
   const registerRef = useCallback((id: string, element: HTMLElement | null) => {
@@ -1535,6 +1616,23 @@ function HomePage(_props: PluginNavPanelProps) {
   focusRef.current = focus;
   const openRef = useRef(open);
   openRef.current = open;
+  const overviewRef = useRef(overview);
+  overviewRef.current = overview;
+
+  // The offer counts the thread's open items live: it hides when none is left.
+  const offerIds = useMemo(
+    () => (offer ? allOpen.filter((item) => item.threadId === offer.threadId).map((item) => item.id) : []),
+    [offer, allOpen],
+  );
+  const offerBusy = offerIds.some((id) => busyIds.has(id));
+  useEffect(() => {
+    if (offer && offerIds.length === 0 && !offerBusy) setOffer(null);
+  }, [offer, offerIds.length, offerBusy]);
+  useEffect(() => {
+    if (!offer) return;
+    const timer = setTimeout(() => setOffer(null), OFFER_MS);
+    return () => clearTimeout(timer);
+  }, [offer]);
 
   const focusItem = useMemo(() => {
     if (!focus) return null;
@@ -1577,6 +1675,50 @@ function HomePage(_props: PluginNavPanelProps) {
       return next;
     });
 
+  /** After a resolve: offer the thread's other open items, if any. */
+  const offerOthers = (item: HomeItem) => {
+    const others = (overviewRef.current?.open ?? []).filter(
+      (other) => other.threadId === item.threadId && other.id !== item.id,
+    );
+    if (others.length === 0) return;
+    // A new offer object starts the hide timer again.
+    setOffer({ threadId: item.threadId, title: item.threadTitle ?? "this thread" });
+  };
+
+  /** Mark every open item of the offered thread already resolved. */
+  const acceptOffer = async () => {
+    if (!offer || offerIds.length === 0 || offerBusy) return;
+    const ids = offerIds;
+    setOffer(null);
+    for (const id of ids) setBusy(id, true);
+    let result: { resolved: number; failed: string[] };
+    try {
+      result = await rpc.call("home_dismiss_many", { ids });
+    } catch (error) {
+      experimental_showErrorToast({ error, fallbackMessage: "Could not resolve the items" });
+      for (const id of ids) setBusy(id, false);
+      return;
+    }
+    for (const id of ids) setBusy(id, false);
+    const failed = new Set(result.failed);
+    const gone = ids.filter((id) => !failed.has(id));
+    const goneSet = new Set(gone);
+    setActiveId((current) => (current && goneSet.has(current) ? null : current));
+    setBox((current) => (current && goneSet.has(current.id) ? null : current));
+    const current = focusRef.current;
+    if (current && current.segment === "needs" && goneSet.has(current.id)) {
+      const next = listsRef.current.needs.find((item) => !goneSet.has(item.id));
+      setFocus(next ? { id: next.id, segment: "needs" } : null);
+    }
+    const now = Date.now();
+    for (const id of gone) removeOpenItem(id, true, now);
+    requestRefresh(rpc);
+    if (failed.size) {
+      experimental_showErrorToast({ error: null, fallbackMessage: `Could not resolve ${failed.size} of the items` });
+    }
+    showFlash(result.resolved === 1 ? "Resolved 1 item" : `Resolved ${result.resolved} items`);
+  };
+
   const run = async (item: HomeItem, step: Step): Promise<boolean> => {
     // Read the neighbours now: a refresh can drop the item before the call returns.
     const nextActive = neighbourOf(openRef.current.map((candidate) => candidate.id), item.id);
@@ -1604,6 +1746,7 @@ function HomePage(_props: PluginNavPanelProps) {
     }
     requestRefresh(rpc);
     if (step.flash) showFlash(step.flash);
+    if (step.offer) offerOthers(item);
     return true;
   };
 
@@ -1629,15 +1772,20 @@ function HomePage(_props: PluginNavPanelProps) {
 
   const done = (item: HomeItem) =>
     kindOf(item) === "do"
-      ? run(item, { effect: "close", call: () => rpc.call("home_done", { id: item.id }), failure: "Could not mark it done" })
-      : run(item, { effect: "close", call: () => rpc.call("home_close", { id: item.id }), failure: "Could not close it" });
+      ? run(item, { effect: "close", call: () => rpc.call("home_done", { id: item.id }), failure: "Could not mark it done", offer: true })
+      : run(item, { effect: "close", call: () => rpc.call("home_close", { id: item.id }), failure: "Could not close it", offer: true });
 
   const actions: ItemActions = {
     answer,
     primary: (item, action) => (action.type === "done" ? done(item) : answer(item, action.input)),
     done,
     archive: (item) =>
-      run(item, { effect: "close", call: () => rpc.call("home_dismiss", { id: item.id }), failure: "Could not mark it resolved" }),
+      run(item, {
+        effect: "close",
+        call: () => rpc.call("home_dismiss", { id: item.id }),
+        failure: "Could not mark it resolved",
+        offer: true,
+      }),
     snooze: (item, until) =>
       run(item, {
         effect: "snooze",
@@ -1657,6 +1805,7 @@ function HomePage(_props: PluginNavPanelProps) {
         call: () => rpc.call("home_reject", { id: item.id, reason }),
         failure: "Could not hide it",
         flash: "Hidden; detection learns from the reason",
+        offer: true,
       }),
     hand: (item) =>
       run(item, {
@@ -1670,6 +1819,13 @@ function HomePage(_props: PluginNavPanelProps) {
       markRead(item);
       openInPanel(item.threadId, item.threadTitle ?? item.question);
     },
+    reopen: (item) =>
+      run(item, {
+        effect: "stay",
+        call: () => rpc.call("home_reopen", { id: item.id }),
+        failure: "Could not reopen it",
+        flash: "Reopened",
+      }),
   };
 
   const wake = async (item: HomeItem) => {
@@ -1713,8 +1869,17 @@ function HomePage(_props: PluginNavPanelProps) {
   // The document listener reads the latest render through this ref.
   const onKeyRef = useRef<(event: KeyboardEvent) => void>(() => undefined);
   onKeyRef.current = (event: KeyboardEvent) => {
-    if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
-    if (event.shiftKey || event.isComposing) return;
+    if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return;
+    if (event.shiftKey) {
+      // Shift+E accepts the resolve-the-others offer.
+      if (event.key !== "E" || !offer || event.repeat) return;
+      const pane = paneRef.current;
+      if (!pane || isEditable(event.target) || !ownsKey(pane, event.target)) return;
+      if (pane.querySelector('[role="menu"]')) return;
+      event.preventDefault();
+      void acceptOffer();
+      return;
+    }
     const key = event.key;
     if (!NAV_KEYS.has(key) && !ITEM_KEYS.has(key) && key !== "Escape" && key !== "Enter") return;
     const pane = paneRef.current;
@@ -1722,6 +1887,12 @@ function HomePage(_props: PluginNavPanelProps) {
     // An open menu owns the keys until it closes.
     if (pane.querySelector('[role="menu"]')) return;
     const local = isLocalKey(pane, event.target);
+
+    if (key === "Escape" && offer && local) {
+      event.preventDefault();
+      setOffer(null);
+      return;
+    }
 
     if (focusItem) {
       if (NAV_KEYS.has(key)) {
@@ -1908,6 +2079,15 @@ function HomePage(_props: PluginNavPanelProps) {
         </div>
       )}
       <Flash text={flash?.text ?? null} count={flash?.count ?? 0} />
+      {offer && offerIds.length > 0 && (
+        <OfferBar
+          count={offerIds.length}
+          title={offer.title}
+          busy={offerBusy}
+          onAccept={() => void acceptOffer()}
+          onClose={() => setOffer(null)}
+        />
+      )}
     </div>
   );
 }
