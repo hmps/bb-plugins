@@ -2,11 +2,13 @@
 //   pnpm diagnose                 # status only; does not run the auth helper
 //   pnpm diagnose --complete      # also sends one short test prompt
 //   pnpm diagnose --complete --model gpt-6-luna --effort low --instructions "Use Swedish."
+//   pnpm diagnose --transcribe clip.webm   # sends one audio file through the voice path
 // Prints readiness, timings, and the model's reply only. It never prints the
 // Codex config, the endpoint URL, helper details, or tokens.
+import { readFileSync } from "node:fs";
 import { safeErrorMessage } from "./lib/errors.ts";
 import { REASONING_EFFORTS, type ReasoningEffort } from "./lib/responses.ts";
-import { checkStatus, completeText } from "./lib/service.ts";
+import { checkStatus, completeText, transcribeAudio } from "./lib/service.ts";
 
 function option(name: string, fallback: string): string {
   const index = process.argv.indexOf(name);
@@ -37,6 +39,26 @@ if (process.argv.includes("--complete")) {
     console.log(`complete: ok (${Math.round(performance.now() - started)}ms): ${JSON.stringify(text.slice(0, 200))}`);
   } catch (error) {
     console.log(`complete: failed (${Math.round(performance.now() - started)}ms): ${safeErrorMessage(error)}`);
+    process.exitCode = 1;
+  }
+}
+
+const audioFile = option("--transcribe", "");
+if (audioFile) {
+  const audioBase64 = readFileSync(audioFile).toString("base64");
+  started = performance.now();
+  try {
+    const text = await transcribeAudio({
+      env: process.env,
+      timeoutMs: 64_500,
+      audioBase64,
+      mimeType: "audio/webm",
+      model: option("--model", "gemini-helium-low"),
+      hint: null,
+    });
+    console.log(`transcribe: ok (${Math.round(performance.now() - started)}ms): ${JSON.stringify(text)}`);
+  } catch (error) {
+    console.log(`transcribe: failed (${Math.round(performance.now() - started)}ms): ${safeErrorMessage(error)}`);
     process.exitCode = 1;
   }
 }

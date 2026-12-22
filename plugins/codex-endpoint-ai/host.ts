@@ -5,7 +5,7 @@ import { experimental_defineHostEntry } from "@get-bb/plugin-sdk";
 import { hostContract } from "./contract.ts";
 import { killAllChildren } from "./lib/child.ts";
 import { safeErrorMessage } from "./lib/errors.ts";
-import { checkStatus, completeText } from "./lib/service.ts";
+import { checkStatus, completeText, transcribeAudio } from "./lib/service.ts";
 
 function callSignal(call: AbortSignal, lifecycle: AbortSignal): AbortSignal {
   return AbortSignal.any([call, lifecycle]);
@@ -30,6 +30,18 @@ export default experimental_defineHostEntry({
           model: input.model,
           reasoningEffort: input.reasoningEffort,
           customInstructions: input.customInstructions,
+        });
+        return { ok: true as const, text };
+      } catch (error) {
+        return { ok: false as const, message: safeErrorMessage(error) };
+      }
+    },
+    transcribe: async (input, context) => {
+      try {
+        const text = await transcribeAudio({
+          ...input,
+          env: process.env,
+          signal: callSignal(context.signal, context.lifecycle.signal),
         });
         return { ok: true as const, text };
       } catch (error) {

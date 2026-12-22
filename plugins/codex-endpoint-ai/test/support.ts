@@ -185,6 +185,13 @@ export function messageResponse(text: string) {
   };
 }
 
+export function chatResponse(content: unknown, finishReason = "stop") {
+  return {
+    object: "chat.completion",
+    choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: finishReason }],
+  };
+}
+
 export function isAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);

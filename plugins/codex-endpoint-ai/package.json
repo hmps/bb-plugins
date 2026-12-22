@@ -1,8 +1,8 @@
 {
   "name": "bb-plugin-codex-endpoint-ai",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
-  "description": "Thread titles and commit messages from the custom Responses endpoint that your Codex config selects, with its own credential helper.",
+  "description": "Thread titles, commit messages, and voice transcripts from the custom endpoint that your Codex config selects, with its own credential helper.",
   "license": "MIT",
   "keywords": [
     "bb-plugin"
@@ -13,7 +13,7 @@
   },
   "bb": {
     "name": "Codex Endpoint AI",
-    "description": "Adds the Codex titles and Codex commits AI services for thread titles and commit messages, each with its own instructions. They send each request to the custom Responses provider that Codex uses on the primary machine, with that provider's own auth command, env key, or bearer token. No voice input.",
+    "description": "Adds the Codex titles, Codex commits, and Codex voice AI services for thread titles, commit messages, and voice input. They send each request to the custom provider that Codex uses on the primary machine, with that provider's own auth command, env key, or bearer token.",
     "branding": {
       "icon": "Sparkles"
     },
