@@ -1,19 +1,24 @@
-// Codex endpoint AI: two text-only bb AI services, one for thread titles and
-// one for commit messages. Both answer through the custom Responses provider
+// Codex endpoint AI: three bb AI services, for thread titles, commit messages,
+// and voice transcription. All answer through the custom Responses provider
 // that Codex selects on the primary machine. bb's complete() does not say
-// which task it serves, so each task gets its own service and its own
-// instructions setting. The host entry (host.ts) does all host-local work;
+// which task it serves, so each text task gets its own service and its
+// own instructions setting. The host entry (host.ts) does all host-local work;
 // this side only routes the call and keeps the budget.
 import type { BbPluginApi, PluginAiServiceStatus } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { hostContract } from "./contract.ts";
 import { MAX_CUSTOM_INSTRUCTIONS_CHARS, REASONING_EFFORTS } from "./lib/responses.ts";
+import { MAX_AUDIO_BYTES } from "./lib/transcription.ts";
 
 export const TITLE_SERVICE_ID = "codex-titles";
 export const COMMIT_SERVICE_ID = "codex-commits";
+export const VOICE_SERVICE_ID = "codex-voice";
 export const DEFAULT_MODEL = "gpt-6-luna";
+export const DEFAULT_VOICE_MODEL = "gemini-helium-low";
 /** bb's title task allows 8s; a chosen service should answer within 6s. */
 const COMPLETE_BUDGET_MS = 6_000;
+/** bb's voice task allows 70s. */
+const TRANSCRIBE_BUDGET_MS = 65_000;
 const STATUS_BUDGET_MS = 3_000;
 /** Time kept back for the host RPC round trip. */
 const HOST_MARGIN_MS = 500;
@@ -48,6 +53,13 @@ export default function plugin(bb: BbPluginApi) {
       options: [...REASONING_EFFORTS],
       experimental_optionLabels: { default: "Model default" },
       default: "low",
+    },
+    voiceModel: {
+      type: "string",
+      label: "Voice model",
+      description: "Model id for Codex voice. It must accept audio on the Codex provider's chat completions endpoint.",
+      default: DEFAULT_VOICE_MODEL,
+      experimental_schema: z.string().max(200).refine((value) => value.trim().length > 0, "Enter a model id"),
     },
     titleInstructions: instructionsSetting("Title instructions", "thread titles from the Codex titles service"),
     commitInstructions: instructionsSetting("Commit instructions", "commit messages from the Codex commits service"),
@@ -116,4 +128,28 @@ export default function plugin(bb: BbPluginApi) {
 
   registerService(TITLE_SERVICE_ID, "Codex titles", "titleInstructions");
   registerService(COMMIT_SERVICE_ID, "Codex commits", "commitInstructions");
+
+  bb.experimental_aiServices.register({
+    id: VOICE_SERVICE_ID,
+    displayName: "Codex voice",
+    status,
+    transcribe: async (audio, { signal, hint }) => {
+      if (audio.size > MAX_AUDIO_BYTES) {
+        throw new Error(`Recordings over ${MAX_AUDIO_BYTES / (1024 * 1024)} MB are too large to transcribe.`);
+      }
+      const started = performance.now();
+      const hostId = await primaryHostId();
+      const model = (await settings.get()).voiceModel.trim();
+      const audioBase64 = Buffer.from(await audio.arrayBuffer()).toString("base64");
+      const remainingMs = Math.floor(TRANSCRIBE_BUDGET_MS - (performance.now() - started));
+      if (remainingMs <= HOST_MARGIN_MS) throw new Error("The Codex endpoint request timed out.");
+      const result = await host.call(
+        "transcribe",
+        { audioBase64, mimeType: audio.type, model, hint, timeoutMs: remainingMs - HOST_MARGIN_MS },
+        { hostId, signal, timeoutMs: remainingMs },
+      );
+      if (!result.ok) throw new Error(result.message);
+      return result.text;
+    },
+  });
 }

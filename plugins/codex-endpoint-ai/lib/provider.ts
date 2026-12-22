@@ -16,6 +16,8 @@ export interface EndpointProvider {
   id: string;
   /** Contains configured query params. Never log or return it. */
   responsesUrl: string;
+  /** Same rules as `responsesUrl`. Used only for voice. */
+  chatCompletionsUrl: string;
   headers: Record<string, string>;
   auth: ProviderAuth;
 }
@@ -71,11 +73,11 @@ function nonEmptyEnv(env: NodeJS.ProcessEnv, name: string): string | null {
   return value === undefined || value.length === 0 ? null : value;
 }
 
-function responsesUrl(id: string, provider: ProviderConfig): string {
+function endpointUrl(id: string, provider: ProviderConfig, path: string): string {
   if (!provider.base_url) throw unsupported(id, "it has no base_url.");
   let url: URL;
   try {
-    url = new URL(`${provider.base_url.replace(/\/+$/u, "")}/responses`);
+    url = new URL(`${provider.base_url.replace(/\/+$/u, "")}/${path}`);
   } catch {
     throw unsupported(id, "its base_url is not a valid URL.");
   }
@@ -167,7 +169,8 @@ export function resolveProvider(configReadResult: unknown, env: NodeJS.ProcessEn
   }
   return {
     id,
-    responsesUrl: responsesUrl(id, provider),
+    responsesUrl: endpointUrl(id, provider, "responses"),
+    chatCompletionsUrl: endpointUrl(id, provider, "chat/completions"),
     headers: providerHeaders(id, provider, env),
     auth: providerAuth(provider),
   };

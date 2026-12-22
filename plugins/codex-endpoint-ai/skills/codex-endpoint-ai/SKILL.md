@@ -1,22 +1,22 @@
 ---
 name: codex-endpoint-ai
-description: Use when the user asks about the "Codex titles" or "Codex commits" AI services (plugin codex-endpoint-ai) for bb thread titles or commit messages, their model, reasoning effort, title or commit instructions, or why they are not ready.
+description: Use when the user asks about the "Codex titles", "Codex commits", or "Codex voice" AI services (plugin codex-endpoint-ai) for bb thread titles, commit messages, or voice transcription, their model, reasoning effort, title or commit instructions, or why they are not ready.
 ---
 
 # Codex endpoint AI
 
-The `codex-endpoint-ai` plugin adds two bb text AI services:
+The `codex-endpoint-ai` plugin adds three bb AI services:
 
 | Service id | Name | Use it for | Instructions setting |
 | --- | --- | --- | --- |
 | `codex-titles` | Codex titles | thread titles | `titleInstructions` |
 | `codex-commits` | Codex commits | commit messages | `commitInstructions` |
+| `codex-voice` | Codex voice | voice input and `bb voice transcribe` | none |
 
-bb does not tell an AI service which task a request is for. So each service
-sends only its own instructions setting. Both services show in both task
+bb does not tell an AI service which text task a request is for. So each text
+service sends only its own instructions setting. Both show in both text task
 pickers, and Automatic cannot choose the right one. Select `codex-titles` for
-thread titles and `codex-commits` for commit messages. They have no voice
-input.
+thread titles and `codex-commits` for commit messages.
 
 ## How a request is routed
 
@@ -27,7 +27,8 @@ input.
    AGENTS.md, tools, MCP servers, or hooks load.
 3. It uses the provider that Codex itself selects (`model_provider`).
 4. It gets the credential the way Codex does and sends one plain Responses
-   API request to `<base_url>/responses`.
+   API request to `<base_url>/responses`. Codex voice sends the audio to
+   `<base_url>/chat/completions` instead.
 
 It never reads the local ChatGPT login (`auth.json`).
 
@@ -57,8 +58,9 @@ service), `requires_openai_auth`, other built-in providers such as `ollama`,
 | `reasoningEffort` | `low` | `reasoning.effort`; `default` leaves it out. Values: `default`, `none`, `minimal`, `low`, `medium`, `high`. |
 | `titleInstructions` | empty | Extra preferences for thread titles. Only `codex-titles` sends it. At most 4000 characters. |
 | `commitInstructions` | empty | Extra preferences for commit messages. Only `codex-commits` sends it. At most 4000 characters. |
+| `voiceModel` | `gemini-helium-low` | Model id for `codex-voice`. It must accept audio on `chat/completions`. |
 
-`model` and `reasoningEffort` apply to both services. The instructions go in
+`model` and `reasoningEffort` apply to both text services. The instructions go in
 the request's `instructions` field. bb's own prompt stays unchanged in
 `input`, so bb's output format request still applies. Empty instructions
 keep the default behavior. A change to one instructions setting does not
@@ -84,15 +86,17 @@ bb plugin config codex-endpoint-ai unset commitInstructions
 bb settings ai-services show
 bb settings ai-services set thread-title codex-titles
 bb settings ai-services set commit-message codex-commits
+bb settings ai-services set voice codex-voice
 bb settings ai-services test thread-title
 bb settings ai-services test commit-message
+bb voice transcribe clip.webm
 ```
 
 Settings → AI services shows the same choices and the status message.
 
 ## When it is not ready
 
-Both services share one status check. The status message says why. Common causes:
+All services share one status check. The status message says why. Common causes:
 
 - Codex uses the built-in `openai` provider. Choose the built-in Codex
   service instead.
@@ -103,4 +107,6 @@ Both services share one status check. The status message says why. Common causes
 The status check does not run the auth command. A request fails with a short
 message that names only the provider and the failure kind. Messages never
 include the config, the URL, the auth command or its output, or tokens.
-A request must finish in about 6 seconds.
+A title or commit request must finish in about 6 seconds, and a voice request
+in about 65 seconds. A recording can have at most 20 MB. A recording without
+speech gives an empty transcript, not an error.

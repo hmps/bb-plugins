@@ -1,8 +1,7 @@
 import type { Deadline } from "./deadline.ts";
-import { EndpointError } from "./errors.ts";
+import { parseJson, postJson, requestError } from "./http.ts";
 import type { EndpointProvider } from "./provider.ts";
 
-const MAX_RESPONSE_BYTES = 1024 * 1024;
 const MAX_TEXT_CHARS = 32 * 1024;
 
 export const MAX_CUSTOM_INSTRUCTIONS_CHARS = 4_000;
@@ -29,28 +28,6 @@ export interface ResponsesRequest {
   customInstructions: string;
   prompt: string;
   deadline: Deadline;
-}
-
-function requestError(providerId: string, reason: string): EndpointError {
-  return new EndpointError("request", `Codex model provider "${providerId}" ${reason}.`);
-}
-
-async function readBounded(response: Response, providerId: string): Promise<string> {
-  const reader = response.body?.getReader();
-  if (!reader) return "";
-  const chunks: Uint8Array[] = [];
-  let bytes = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    bytes += value.byteLength;
-    if (bytes > MAX_RESPONSE_BYTES) {
-      await reader.cancel().catch(() => undefined);
-      throw requestError(providerId, "sent a response that is too large");
-    }
-    chunks.push(value);
-  }
-  return Buffer.concat(chunks).toString("utf8");
 }
 
 /** Text of a Responses API `response` object: its message output_text parts. */
@@ -100,16 +77,9 @@ function eventStreamText(body: string, providerId: string): string {
   return deltas;
 }
 
-/**
- * Sends one plain Responses API request. Redirects are not followed, so the
- * credentials go only to the configured URL.
- */
+/** Sends one plain Responses API request. */
 export async function requestResponseText(request: ResponsesRequest): Promise<string> {
   const { provider, deadline } = request;
-  const headers = new Headers(provider.headers);
-  headers.set("content-type", "application/json");
-  headers.set("accept", "application/json");
-  if (request.token !== null) headers.set("authorization", `Bearer ${request.token}`);
   const body: Record<string, unknown> = {
     model: request.model,
     instructions: buildInstructions(request.customInstructions),
@@ -119,50 +89,19 @@ export async function requestResponseText(request: ResponsesRequest): Promise<st
   };
   if (request.reasoningEffort !== "default") body.reasoning = { effort: request.reasoningEffort };
 
-  deadline.remainingMs();
-  let response: Response;
-  let text: string;
-  try {
-    response = await fetch(provider.responsesUrl, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(body),
-      redirect: "manual",
-      signal: deadline.signal,
-    });
-    if (response.status >= 300 && response.status < 400) {
-      await response.body?.cancel().catch(() => undefined);
-      throw requestError(provider.id, `redirected the request (HTTP ${response.status}); redirects are not followed`);
-    }
-    if (response.status === 401 || response.status === 403) {
-      await response.body?.cancel().catch(() => undefined);
-      throw new EndpointError(
-        "auth",
-        `Codex model provider "${provider.id}" rejected the credentials (HTTP ${response.status}).`,
-      );
-    }
-    if (!response.ok) {
-      await response.body?.cancel().catch(() => undefined);
-      throw requestError(provider.id, `returned HTTP ${response.status}`);
-    }
-    text = await readBounded(response, provider.id);
-  } catch (error) {
-    if (deadline.signal.aborted) throw deadline.error();
-    if (error instanceof EndpointError) throw error;
-    throw requestError(provider.id, "could not be reached");
-  }
+  const { text, contentType } = await postJson({
+    provider,
+    url: provider.responsesUrl,
+    token: request.token,
+    body,
+    deadline,
+  });
 
   let output: string;
-  if ((response.headers.get("content-type") ?? "").includes("text/event-stream")) {
+  if (contentType.includes("text/event-stream")) {
     output = eventStreamText(text, provider.id);
   } else {
-    let json: unknown;
-    try {
-      json = JSON.parse(text);
-    } catch {
-      throw requestError(provider.id, "returned a response that is not JSON");
-    }
-    output = responseText(json);
+    output = responseText(parseJson(text, provider.id));
   }
   output = output.trim();
   if (output.length === 0) throw requestError(provider.id, "returned no output text");

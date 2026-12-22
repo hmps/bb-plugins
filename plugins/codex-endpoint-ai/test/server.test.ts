@@ -2,12 +2,14 @@ import type { PluginAiServiceDeclaration } from "@get-bb/plugin-sdk";
 import { createFakePluginHost, type ExperimentalFakeHostRpcCall } from "@get-bb/plugin-sdk/testing";
 import { experimental_createHostEntryHarness } from "@get-bb/plugin-sdk/testing/host";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { hostContract } from "../contract.ts";
 import hostEntry from "../host.ts";
 import { buildInstructions } from "../lib/responses.ts";
-import plugin, { COMMIT_SERVICE_ID, DEFAULT_MODEL, TITLE_SERVICE_ID } from "../server.ts";
-import { configResult, createSandbox, json, messageResponse, providerEntry, startServer, type FakeServer, type Sandbox, waitUntilDead } from "./support.ts";
+import { MAX_AUDIO_BYTES } from "../lib/transcription.ts";
+import plugin, { COMMIT_SERVICE_ID, DEFAULT_MODEL, DEFAULT_VOICE_MODEL, TITLE_SERVICE_ID, VOICE_SERVICE_ID } from "../server.ts";
+import { chatResponse, configResult, createSandbox, json, messageResponse, providerEntry, startServer, type FakeServer, type Sandbox, waitUntilDead } from "./support.ts";
 
-// The server registers two services. bb's complete() does not name its task,
+// The server registers two text services and one voice service. bb's complete() does not name its task,
 // so the only routing is the service the user picked for each task. These
 // tests call both registered complete callbacks through the fake plugin host,
 // forward its host RPC into the real host entry, and read the Responses
@@ -58,8 +60,8 @@ function loadPlugin(settings: Record<string, string> = {}) {
     },
   });
   plugin(bb);
-  const [title, commit] = harness.registrations.aiServiceRegistrations;
-  return { harness, hostCalls, title: title!, commit: commit! };
+  const [title, commit, voice] = harness.registrations.aiServiceRegistrations;
+  return { harness, hostCalls, title: title!, commit: commit!, voice: voice! };
 }
 
 /** The Responses body that one complete() call sent to the endpoint. */
@@ -84,15 +86,18 @@ describe("server registration and routing", () => {
     expect(services.map((service) => [service.id, service.displayName])).toEqual([
       [TITLE_SERVICE_ID, "Codex titles"],
       [COMMIT_SERVICE_ID, "Codex commits"],
+      [VOICE_SERVICE_ID, "Codex voice"],
     ]);
-    for (const service of services) {
+    expect(services[2]!.complete).toBeUndefined();
+    expect(typeof services[2]!.transcribe).toBe("function");
+    for (const service of services.slice(0, 2)) {
       expect(typeof service.complete).toBe("function");
       expect(service.transcribe).toBeUndefined();
     }
     // No shared setting is left that the services would accept and ignore.
     const descriptors = harness.registrations.settingsDescriptors;
     expect(Object.keys(descriptors).sort()).toEqual(
-      ["commitInstructions", "model", "reasoningEffort", "titleInstructions"].sort(),
+      ["commitInstructions", "model", "reasoningEffort", "titleInstructions", "voiceModel"].sort(),
     );
     expect(descriptors.titleInstructions).toMatchObject({ label: "Title instructions", default: "", experimental_multiline: true });
     expect(descriptors.commitInstructions).toMatchObject({ label: "Commit instructions", default: "", experimental_multiline: true });
@@ -176,3 +181,54 @@ describe("server registration and routing", () => {
   });
 });
 
+describe("voice service", () => {
+  const signal = () => new AbortController().signal;
+
+  it("sends the recording to the primary machine with its own model and time limit", async () => {
+    const { voice, hostCalls, harness } = loadPlugin();
+    server.handler = (_req, res) => json(res, 200, chatResponse("Hej där"));
+    const audio = new File(["voice-bytes"], "recording.mp4", { type: "audio/mp4" });
+    expect(await voice.transcribe!(audio, { signal: signal(), hint: "Radar" })).toBe("Hej där");
+    expect(hostCalls[0]).toMatchObject({
+      method: "transcribe",
+      hostId: PRIMARY_HOST,
+      input: { model: DEFAULT_VOICE_MODEL, mimeType: "audio/mp4", hint: "Radar" },
+    });
+    expect((hostCalls[0]!.input as { timeoutMs: number }).timeoutMs).toBeGreaterThan(60_000);
+    expect((hostCalls[0]!.input as { timeoutMs: number }).timeoutMs).toBeLessThan(65_000);
+    expect(JSON.parse(server.requests.at(-1)!.body).model).toBe(DEFAULT_VOICE_MODEL);
+
+    await harness.behavior.setSettings({ voiceModel: "other-voice" });
+    await voice.transcribe!(audio, { signal: signal(), hint: null });
+    expect(JSON.parse(server.requests.at(-1)!.body).model).toBe("other-voice");
+  });
+
+  it("keeps the 6 second limit for titles and commits", async () => {
+    const { title, hostCalls } = loadPlugin();
+    await completeThrough(title, TITLE_PROMPT);
+    expect((hostCalls[0]!.input as { timeoutMs: number }).timeoutMs).toBeLessThanOrEqual(5_500);
+  });
+
+  it("refuses a recording that is too large without a host call, and accepts one at the limit", async () => {
+    const { voice, hostCalls } = loadPlugin();
+    const large = new File([new Uint8Array(MAX_AUDIO_BYTES + 1)], "recording.webm", { type: "audio/webm" });
+    await expect(voice.transcribe!(large, { signal: signal(), hint: null })).rejects.toThrow("over 20 MB");
+    expect(hostCalls).toHaveLength(0);
+
+    // The SDK host fake stops at 8 MB; bb itself allows 32 MB. So check the
+    // largest recording against the contract and bb's limit.
+    const audioBase64 = Buffer.alloc(MAX_AUDIO_BYTES).toString("base64");
+    const input = { audioBase64, mimeType: "audio/webm", model: "m", hint: null, timeoutMs: 64_500 };
+    expect(hostContract.transcribe.input.safeParse(input).success).toBe(true);
+    expect(JSON.stringify(input).length).toBeLessThan(32 * 1024 * 1024);
+  });
+
+  it("passes a proxy failure on as a safe message", async () => {
+    const { voice } = loadPlugin();
+    server.handler = (_req, res) => json(res, 503, { error: "secret-body" });
+    const audio = new File(["voice-bytes"], "recording.webm", { type: "audio/webm" });
+    await expect(voice.transcribe!(audio, { signal: signal(), hint: null })).rejects.toThrow(
+      'Codex model provider "corp" returned HTTP 503.',
+    );
+  });
+});

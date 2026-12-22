@@ -294,10 +294,12 @@ describe("completeText", () => {
   it("stops at once on cancellation and kills the app-server tree", async () => {
     useProvider({});
     const controller = new AbortController();
+    const pending = failure(complete({ env: sandbox.env({ FAKE_CODEX_MODE: "hang" }), signal: controller.signal }));
+    // Abort once Codex runs: a loaded machine can need more than a fixed delay.
+    await expect.poll(() => sandbox.readRecord<CodexRecord>(sandbox.codexRecord)?.grandchildPid, { timeout: 4_500 }).toBeTruthy();
     const started = performance.now();
-    const pending = complete({ env: sandbox.env({ FAKE_CODEX_MODE: "hang" }), signal: controller.signal });
-    setTimeout(() => controller.abort(), 300);
-    const error = await failure(pending);
+    controller.abort();
+    const error = await pending;
     expect(error.kind).toBe("cancelled");
     expect(performance.now() - started).toBeLessThan(1_500);
     const codex = sandbox.readRecord<CodexRecord>(sandbox.codexRecord);
