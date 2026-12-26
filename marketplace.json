@@ -309,6 +309,29 @@
           "tagPrefix": "radar/"
         }
       }
+    },
+    {
+      "id": "tailnet-messages",
+      "displayName": "Tailnet Messages",
+      "description": "Send a message with files to a bb thread from any sender on your tailnet: your own iOS app, a script, or a shortcut. Set a thread for each sender, and a default thread.",
+      "icon": "Send",
+      "tags": [
+        "tailnet",
+        "http",
+        "agents"
+      ],
+      "author": {
+        "name": "Hampus Persson",
+        "github": "hmps"
+      },
+      "source": {
+        "git": {
+          "url": "https://github.com/hmps/bb-plugins.git",
+          "subdir": "plugins/tailnet-messages",
+          "range": "^0.1.0",
+          "tagPrefix": "tailnet-messages/"
+        }
+      }
     }
   ]
 }

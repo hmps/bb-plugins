@@ -54,6 +54,10 @@
     {
       "name": "radar",
       "source": "./plugins/radar"
+    },
+    {
+      "name": "tailnet-messages",
+      "source": "./plugins/tailnet-messages"
     }
   ]
 }

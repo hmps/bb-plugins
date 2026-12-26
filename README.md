@@ -16,6 +16,7 @@ bb plugin install mobile-fixes@hmps
 bb plugin install github-plus@hmps
 bb plugin install quiet-push@hmps
 bb plugin install radar@hmps
+bb plugin install tailnet-messages@hmps
 ```
 
 `bb plugin update` moves installed plugins to newer releases inside the range
@@ -38,6 +39,7 @@ that `marketplace.json` lists.
 | [child-thread-split](plugins/child-thread-split) | Adds Open in split buttons beside child threads in the composer and conversation. |
 | [starbase](plugins/starbase) | The Starbase Sentinel: relays Crew questions and failures to the Commander, `bb starbase sitrep` and `settle`, and a read-only Mission Queue board. |
 | [radar](plugins/radar) | One place for everything that waits on you: decision cards, `inbox_ask` items, and asks found in final replies, on a Home page. Per-thread inbox, badge, pings, and `bb inbox` CLI. Replaces inbox and home. |
+| [tailnet-messages](plugins/tailnet-messages) | Takes a message over HTTP from any sender on your tailnet, such as your own iOS app or a script, and sends it with its files to the thread that you set. |
 
 ## Layout
 
