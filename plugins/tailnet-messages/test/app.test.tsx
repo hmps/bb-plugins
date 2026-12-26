@@ -56,3 +56,11 @@ it("adds and removes a sender", async () => {
   fireEvent.click(await slot.findByLabelText("Remove: script"));
   await vi.waitFor(() => expect(slot.queryByText("script")).toBeNull());
 });
+
+it("closes the thread picker of a removed sender", async () => {
+  const { slot } = render();
+  fireEvent.click(await slot.findByLabelText("Change thread: sample"));
+  fireEvent.click(await slot.findByLabelText("Remove: sample"));
+  await vi.waitFor(() => expect(slot.queryByText("sample")).toBeNull());
+  expect(slot.queryByLabelText("Thread: sample")).toBeNull();
+});

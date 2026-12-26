@@ -108,6 +108,24 @@ describe("delivery", () => {
     expect(threads()).toEqual(["thr_a", "thr_b"]);
   });
 
+  it("delivers one id once when the first delivery ends while the retry looks up its thread", async () => {
+    const { bb, post, send } = await setup();
+    let endFirst = () => {};
+    send.mockImplementationOnce(() => new Promise((done) => (endFirst = () => done({ delivery: "sent" }))));
+    const body = message({ id: "1" });
+    const first = post(body);
+    await vi.waitFor(() => expect(send).toHaveBeenCalled());
+    const { kv } = bb.storage;
+    const get = kv.get.bind(kv);
+    vi.spyOn(kv, "get").mockImplementationOnce(async (name: string) => {
+      endFirst();
+      await first;
+      return get(name) as never;
+    });
+    expect((await post(body)).status).toBe(200);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
   it("delivers each message that has no id", async () => {
     const { post, send } = await setup();
     await post(message());

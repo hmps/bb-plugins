@@ -172,9 +172,9 @@ export default async function plugin(bb: BbPluginApi) {
     if (!parsed.success) return context.json({ error: z.prettifyError(parsed.error) }, 400);
     const request = parsed.data;
     const id = request.id && `${request.sender}:${request.id}`;
-    if (id && sent.includes(id)) return context.json({ status: "sent" });
-
     const threadId = (await kv.get<string>(key(request.sender))) ?? (await kv.get<string>(key(null)));
+    // No await between this check and deliverOnce: the first delivery can finish in it.
+    if (id && sent.includes(id)) return context.json({ status: "sent" });
     if (!threadId) {
       return context.json(
         { error: `${request.sender} has no thread, and no default thread is set in bb.` },

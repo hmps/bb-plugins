@@ -125,6 +125,7 @@ function SendersSection() {
                   onClick={() =>
                     void run(async () => {
                       await rpc.call("removeRoute", { sender });
+                      setPicking(undefined);
                       await load();
                     })
                   }
