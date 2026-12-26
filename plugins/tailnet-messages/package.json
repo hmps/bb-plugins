@@ -1,0 +1,49 @@
+{
+  "name": "bb-plugin-tailnet-messages",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Takes a message over HTTP from any sender on your tailnet, and sends it to the bb thread that you set for the sender.",
+  "license": "MIT",
+  "keywords": [
+    "bb-plugin"
+  ],
+  "engines": {
+    "bb": ">=0.52",
+    "bbPluginSdk": ">=0.6.321"
+  },
+  "bb": {
+    "name": "Tailnet Messages",
+    "description": "Send a message with files to a bb thread from any sender on your tailnet: your own iOS app, a script, or a shortcut. Set a thread for each sender, and a default thread for the others. It accepts requests on your tailnet address only.",
+    "branding": {
+      "icon": "Send"
+    },
+    "server": "./server.ts",
+    "app": "./app.tsx"
+  },
+  "scripts": {
+    "build": "bb plugin build",
+    "test": "vitest run --config vitest.config.ts",
+    "typecheck": "tsc -p tsconfig.json",
+    "check": "pnpm typecheck && pnpm test && pnpm build"
+  },
+  "dependencies": {
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@get-bb/plugin-sdk": "0.6.321",
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/react": "^16.3.3",
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.0.0",
+    "better-sqlite3": "^12.11.1",
+    "cron-parser": "^5.10.7",
+    "hono": "^4.13.27",
+    "jsdom": "^29.1.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^5.7.0",
+    "vitest": "^4.1.12"
+  }
+}
